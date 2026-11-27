@@ -2830,33 +2830,51 @@ async def register_handlers():
     @client.on(events.NewMessage(outgoing=True, pattern=r"^\.help$"))
     async def help_handler(event):
         text = (
-            "<b>📚 Golden Userbot — команды</b>\n\n"
+            "<b>📚 Golden Userbot — справка</b>\n\n"
+            "<b>Команда | Использование | Описание</b>\n\n"
+            "<b>Уведомления</b>\n"
+            "<code>.notifigr</code> | отправить в нужной группе | Назначить эту группу для уведомлений. "
+            "Команду нужно отправить именно в той группе, куда должны приходить статусы.\n"
+            "<code>.notifimode chat</code> | в любом чате | Уведомления только в текущий чат.\n"
+            "<code>.notifimode group</code> | в любом чате | Уведомления только в назначенную группу.\n"
+            "<code>.notifimode both</code> | в любом чате | Уведомления в текущий чат и группу.\n"
+            "<code>.notifimode</code> | без аргументов | Показать текущий режим.\n\n"
             "<b>MineEVO</b>\n"
-            "<code>.work</code> — подключить рабочий чат MineEVO\n"
-            "<code>.evo ТЕКСТ</code> — отправить команду MineEVO\n"
-            "<code>.botimers</code> — начать сбор доступных таймеров\n"
-            "<code>.botimersstop</code> — завершить сбор таймеров\n"
-            "<code>.notifigr</code> — назначить группу уведомлений\n"
-            "<code>.notifimode chat|group|both</code> — выбрать место уведомлений\n\n"
+            "<code>.work</code> | в рабочем чате | Сохранить текущий чат MineEVO.\n"
+            "<code>.evo ТЕКСТ</code> | с текстом команды | Отправить команду MineEVO и получить ответ через Helper.\n"
+            "<code>.botimers</code> | без аргументов | Начать сбор таймеров боссов.\n"
+            "<code>.botimersstop</code> | без аргументов | Завершить сбор и показать таймеры.\n\n"
             "<b>Промокоды и Thx</b>\n"
-            "<code>.promosource</code> — подключить источник промокодов и Thx\n"
-            "<code>.promostop</code> — отключить автоприём промокодов из источника\n"
-            "<code>.promoseen</code> — показать список обработанных кодов\n"
-            "<code>.promoseen +КОД</code> / <code>.promoseen -КОД</code> — изменить список\n"
-            "<code>.thxoff</code> — выключить наблюдение Thx\n\n"
+            "<code>.promosource</code> | без аргументов | Назначить текущий чат источником промокодов и Thx.\n"
+            "<code>.promostop</code> | без аргументов | Остановить обработку промокодов из источника.\n"
+            "<code>.promoseen</code> | без аргументов | Показать полный список обработанных кодов.\n"
+            "<code>.promoseen +КОД</code> | например <code>.promoseen +EVO</code> | Добавить код в список.\n"
+            "<code>.promoseen -КОД</code> | например <code>.promoseen -EVO</code> | Удалить код из списка.\n"
+            "<code>.thxoff</code> | без аргументов | Выключить наблюдение Thx.\n\n"
+            "<b>Повтор сообщений</b>\n"
+            "<code>.repeat текст КОЛ-ВО ИНТЕРВАЛ</code> | например <code>.repeat бо 5 1,5</code> | Повторять текст; интервал задаётся в минутах, допускаются дробные значения.\n"
+            "<code>.repeat КОЛ-ВО ИНТЕРВАЛ</code> | reply на сообщение | Повторять сообщение, на которое дан ответ.\n"
+            "<code>r</code> | добавить к <code>.repeat</code> | Добавлять случайное ожидание 0–30 минут после базового интервала.\n"
+            "<code>.stoprepeat</code> | без аргументов | Остановить повтор в текущем чате.\n\n"
             "<b>Калькулятор</b>\n"
-            "<code>.calc ВЫРАЖЕНИЕ</code> — вычислить выражение\n"
-            "<code>.calc all ВЫРАЖЕНИЕ</code> — показать шаги\n\n"
+            "<code>.calc ВЫРАЖЕНИЕ</code> | например <code>.calc 2+2*5</code> | Вычислить выражение или решить уравнение.\n"
+            "<code>.calc all ВЫРАЖЕНИЕ</code> | например <code>.calc all 2+2*5</code> | Показать пошаговое решение.\n\n"
+            "<b>Курсы и кнопки</b>\n"
+            "<code>.tcset</code> | reply на шаблон курса | Сохранить шаблон курсов.\n"
+            "<code>.tc ВАЛЮТА [КОЛ-ВО] [ВАЛЮТА]</code> | например <code>.tc миф 32</code> | Рассчитать курс.\n"
+            "<code>.urlbtn ТЕКСТ</code> | далее строки «название - URL» | Создать сообщение с URL-кнопками.\n\n"
             "<b>Переводы лимитов</b>\n"
-            "<code>.lmgroup</code>, <code>.lm НИК КОЛИЧЕСТВО</code>, "
-            "<code>.lmpause</code>, <code>.lmresume</code>, <code>.lmstop</code>, "
-            "<code>.lchk</code>\n\n"
-            "<b>Прочее</b>\n"
-            "<code>.repeat</code> / <code>.stoprepeat</code>, <code>.urlbtn</code>, "
-            "<code>.tcset</code> / <code>.tc</code>\n\n"
-            "Команды работают в соответствии с настройками проекта и подключёнными чатами."
+            "<code>.lmgroup</code> | в нужной группе | Назначить рабочую группу переводов.\n"
+            "<code>.lm НИК КОЛИЧЕСТВО</code> | например <code>.lm Player 100</code> | Запустить перевод.\n"
+            "<code>.lmpause [НИК]</code> | без аргумента или с ником | Приостановить перевод.\n"
+            "<code>.lmresume [НИК]</code> | без аргумента или с ником | Продолжить перевод.\n"
+            "<code>.lmstop [НИК]</code> | без аргумента или с ником | Остановить перевод.\n"
+            "<code>.lmq</code> | без аргументов | Показать очередь переводов.\n"
+            "<code>.lchk [НИК]</code> | без аргумента или с ником | Проверить состояние перевода.\n\n"
+            "<i>Справка остаётся в чате. Удалить её можно вручную.</i>"
         )
-        await answer_and_delete(event, text, delay=120)
+        # Help is intentionally persistent: do not schedule automatic deletion.
+        await event.edit(text)
 
     @client.on(events.NewMessage(outgoing=True, pattern=r"^\.notifigr$"))
     async def notifigr_handler(event):
@@ -3419,8 +3437,9 @@ async def register_handlers():
     async def repeat_handler(event):
         raw = (event.pattern_match.group(1) or "").strip()
         tokens = raw.split()
-        random_delay = any(token.lower() == "random" for token in tokens)
-        tokens = [token for token in tokens if token.lower() != "random"]
+        # Lowercase "r" enables the random 0–30 minute delay.
+        random_delay = "r" in tokens
+        tokens = [token for token in tokens if token != "r"]
         text = entities = source = None
 
         if len(tokens) >= 3:
@@ -3439,7 +3458,7 @@ async def register_handlers():
                 "<b>Формат 1:</b> <code>.repeat текст количество интервал_в_минутах</code>\n"
                 "<b>Формат 2:</b> reply на сообщение + "
                 "<code>.repeat количество интервал_в_минутах</code>\n"
-                "Добавьте <code>random</code>, чтобы после каждого интервала "
+                "Добавьте <code>r</code>, чтобы после каждого базового интервала "
                 "добавлялось случайное ожидание от 0 до 30 минут."
             )
 
