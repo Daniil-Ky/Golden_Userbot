@@ -18,6 +18,8 @@ import ast
 import math
 import time
 import random
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from functools import lru_cache
 from decimal import Decimal, InvalidOperation
 import sympy as sp
@@ -100,7 +102,6 @@ client = None
 CONFIG_FILE = "userbot_config.txt"
 config = {
     "mine_work_chat": None,
-    "thx_source_chat": -1001565066632,
     "promo_source_chat": -1001565066632,
     "promo_source_enabled": True,
     "thx_enabled": False,
@@ -128,7 +129,7 @@ def load_config():
                     config[k] = None
                 elif k in ("thx_enabled", "promo_source_enabled"):
                     config[k] = v.lower() == "true"
-                elif k in ("mine_work_chat", "thx_source_chat", "promo_source_chat",
+                elif k in ("mine_work_chat", "promo_source_chat",
                            "tc_template_chat", "tc_template_message", "notification_group"):
                     config[k] = int(v) if v.lstrip("-").isdigit() else v
                 else:
@@ -148,10 +149,7 @@ def save_config():
 
 load_config()
 
-# Shared source chat for Thx and promo announcements. Older config files that
-# do not contain the new key automatically receive the historical default.
-if config.get("thx_source_chat") is None:
-    config["thx_source_chat"] = -1001565066632
+# Shared source chat for Thx and promo announcements.
 if config.get("promo_source_chat") is None:
     config["promo_source_chat"] = -1001565066632
 
@@ -1003,20 +1001,55 @@ async def promo_activate_from_source(code):
         logger.info("[PROMO] код %r успешно активирован из исходного чата", code)
 
 
+
+
 async def daily_work_loop():
-    """Каждые 24 часа отправляет бонусы в тот же чат, что и события Thx."""
+    """Ежедневно отправляет бонусы в личку MineEVO в 08:10 МСК."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    moscow_tz = ZoneInfo("Europe/Moscow")
+
     while True:
         try:
-            target_chat = config.get("thx_source_chat")
-            if target_chat is not None:
-                await client.send_message(target_chat, "Ежедневный бонус")
-                await client.send_message(target_chat, "Сорвать бананы")
-                logger.info("[DAILY] Отправлены «Ежедневный бонус» и «Сорвать бананы» в чат Thx")
-            await asyncio.sleep(86400)
+            now = datetime.now(moscow_tz)
+
+            next_run = now.replace(
+                hour=8,
+                minute=10,
+                second=0,
+                microsecond=0,
+            )
+
+            if next_run <= now:
+                next_run += timedelta(days=1)
+
+            await asyncio.sleep(
+                (next_run - now).total_seconds()
+            )
+
+            message1 = await client.send_message(
+                THX_BOT, "Ежедневный бонус"
+            )
+            autodelete(message1, 30)
+
+            await asyncio.sleep(2)
+
+            message2 = await client.send_message(
+                THX_BOT, "Сорвать бананы"
+            )
+            autodelete(message2, 30)
+
+            logger.info(
+                "[DAILY] Бонус и бананы отправлены в %s",
+                THX_BOT,
+            )
+
         except asyncio.CancelledError:
             raise
+
         except Exception:
-            logger.exception("Ошибка ежедневного цикла")
+            logger.exception("[DAILY] Ошибка ежедневного цикла")
             await asyncio.sleep(60)
 
 
@@ -1086,7 +1119,7 @@ async def send_thx():
         logger.exception("Не удалось отправить Thx")
 
 
-LM_PROBE_SUM = os.environ.get("LM_PROBE_SUM", "3N")
+LM_PROBE_SUM = os.environ.get("LM_PROBE_SUM", "1T")
 LM_INTERVAL_SECONDS = 60
 
 
@@ -1416,7 +1449,7 @@ CURRENCY_NAMES = {
     "🕋": "миф", "💎": "кр", "🎲": "дк", "🌌": "зв",
     "💼": "псэ", "👜": "ссп", "🧰": "ясэ", "🧳": "чсп",
     "👝": "рм", "🪅": "кк", "🎇": "ск", "💳": "эк",
-    "🎫": "купон", "🥡": "лб", "🥚": "ясп",
+    "🎫": "купон", "🥡": "лб", "🥚": "ясп", "💸": "лим", 
 }
 EMOJI_PATTERN = "|".join(
     re.escape(x) for x in sorted(CURRENCY_NAMES, key=len, reverse=True)
@@ -1962,7 +1995,6 @@ def _tc_formatted_text(result):
     return text, entities
 
 
-
 # ---------- Автоатака боссов MineEVO ----------
 
 BO_HP_REFRESH_THRESHOLD = 100
@@ -2044,9 +2076,7 @@ def bo_extract_wait_seconds(*texts):
 def bo_is_rate_limit_alert(text):
     text = (text or "").lower()
     return (
-        "слишком быстро" in text
-        or "не так быстро" in text
-        or "подожди" in text and "сек" in text
+        "Не так быстро!" in text
     )
 
 
@@ -2057,33 +2087,35 @@ def bo_is_battle(text):
 
 # Точные соответствия эмодзи и названий боссов MineEVO.
 # Используются для отображения выбранного босса в уведомлениях и таймерах.
-BOSS_EMOJI_NAMES = {
-    "🌬": "Элементаль Воздуха",
+BOSS_EMOJI_NAMES =  {
     "🧚‍♀️": "Алая Фея",
-    "🤴🏼": "Король Мёртвых",
     "🧌": "Лесной Тролль",
-    "🗿️": "Каменный Голем",
     "🧝🏼‍♂️": "Эльфийский Лучник",
-    "💀": "Некромант",
-    "🧙🏼‍♀️": "Тёмная Колдунья",
-    "🦖": "Меха-Раптор",
+    "🗿️": "Каменный Голем",
     "🧟‍♂️": "Мертвяк",
-    "🧞‍♂️": "Джин",
-    "🐦‍🔥": "Феникс",
-    "🐍": "Безобидная Кобра",
+    "🧙🏼‍♀️": "Тёмная Колдунья",
+    "💀": "Некромант",
+    "🤴🏼": "Король Мёртвых",
     "🦇": "Адская Птице-мышь",
     "👺": "Огненный Бес",
-    "🦄": "Призматический Скакун",
-    "🐛": "Механический Червь",
+    "🐦‍🔥": "Феникс",
     "👹": "Люцифер",
     "🕷": "Паукобот",
     "🤖": "Криобот",
-    "🐲": "Золотой Дракон",
-    "🐉": "Виверна",
-    "🦎": "Дикий Ящер",
+    "🐛": "Механический Червь",
+    "🦖": "Меха-Раптор",
+    "🦄": "Призматический Скакун",
+    "🌬": "Элементаль Воздуха",
     "👻": "Полтергейст",
-    "👽": "Пришелец",
+    "🧞‍♂️": "Джин",
+    "🐍": "Безобидная Кобра",
+    "🦎": "Дикий Ящер",
+    "🐉": "Виверна",
+    "🐲": "Золотой Дракон",
     "👾": "Космический Странник",
+    "👽": "Пришелец",
+    "🛸": "НЛО",
+    "🛰": "Межгалактический Зонд",
 }
 
 BOSS_NAME_TO_EMOJI = {name: emoji for emoji, name in BOSS_EMOJI_NAMES.items()}
@@ -2219,8 +2251,6 @@ async def bo_wait_after_action(
         )
 
 
-
-
 async def bo_wait_new_message(chat_id, after_id, timeout=BO_STATE_TIMEOUT):
     loop = asyncio.get_running_loop()
     future = loop.create_future()
@@ -2344,9 +2374,7 @@ async def bo_select_boss(menu_message):
         # меню Work, а не пытаться открыть устаревший бой в личке.
         alert_lower = (alert_text or "").lower()
         cooldown = (
-            "уже победили" in alert_lower
-            or "уже был повержен" in alert_lower
-            or "уже повержен" in alert_lower
+            "⚔️ Этого босса уже победили!" in alert_lower
         )
         if wait_seconds is not None:
             candidates.append((
@@ -2982,7 +3010,6 @@ async def register_handlers():
         """Sets the current chat as the source for promo announcements."""
         config["promo_source_chat"] = event.chat_id
         config["promo_source_enabled"] = True
-        config["thx_source_chat"] = event.chat_id
         config["thx_enabled"] = True
         save_config()
         await answer_and_delete(
@@ -3966,11 +3993,6 @@ async def register_handlers():
     @client.on(events.NewMessage(incoming=True, chats=THX_BOT))
     async def thx_bot_reply_watcher(event):
         # Only remove a reply shortly after this account has sent a Thx request.
-        if time.time() <= thx_reply_deadline and event.message:
-            autodelete(event.message, 10)
-
-    @client.on(events.MessageEdited(incoming=True, chats=THX_BOT))
-    async def thx_bot_edited_reply_watcher(event):
         if time.time() <= thx_reply_deadline and event.message:
             autodelete(event.message, 10)
 
