@@ -104,7 +104,7 @@ config = {
     "mine_work_chat": None,
     "promo_source_chat": -1001565066632,
     "promo_source_enabled": True,
-    "thx_enabled": False,
+    "thx_enabled": True,
     "tc_template_chat": None,
     "tc_template_message": None,
     "lm_work_chat": None,
@@ -159,6 +159,20 @@ promo_task = None
 daily_task = None
 thx_last_event_id = None
 thx_reply_deadline = 0.0
+DEFAULT_PROMO_SEEN = "EVO,437,EVO2,DEV2"
+promo_last_report = "проверок ещё не было"
+
+
+def get_promo_seen():
+    raw = config.get("promo_seen")
+    if raw is None:
+        raw = DEFAULT_PROMO_SEEN
+    return {x.strip().upper() for x in raw.split(",") if x.strip()}
+
+
+def set_promo_seen(codes):
+    config["promo_seen"] = ",".join(sorted({x.strip().upper() for x in codes if x.strip()}))
+    save_config()
 lm_task = None
 lm_state = None
 lm_queue = deque()
@@ -521,24 +535,33 @@ def _has_inline_image(message):
 async def _upload_inline_image(token, bot_username, source_message):
     if not source_message or not _has_inline_image(source_message):
         return False
-    image_bytes = await client.download_media(source_message, file=bytes)
-    if not image_bytes:
+    import io
+    buf = io.BytesIO()
+    buf.name = "image.jpg"
+    await client.download_media(source_message, file=buf)
+    if buf.tell() == 0:
         logger.warning("Не удалось загрузить изображение для inline-сообщения")
         return False
-    await client.send_file(
+    buf.seek(0)
+    sent_photo = await client.send_file(
         bot_username,
-        image_bytes,
+        buf,
         caption=f"__golden_inline_photo__:{token}",
         force_document=False,
     )
-    for _ in range(40):
-        stored = helper_bot.pending.get(token, {})
-        if stored.get("photo_file_id"):
-            return True
-        await asyncio.sleep(0.1)
-    logger.warning("Helper не подтвердил загрузку изображения для inline-сообщения")
-    return False
-
+    try:
+        for _ in range(50):
+            stored = helper_bot.pending.get(token, {})
+            if stored.get("photo_file_id"):
+                return True
+            await asyncio.sleep(0.1)
+        logger.warning("Helper не подтвердил загрузку изображения для inline-сообщения")
+        return False
+    finally:
+        try:
+            await sent_photo.delete()
+        except Exception:
+            pass
 
 async def publish_through_helper(data, destination_chat, reply_to=None,
                                  source_link=None, media_message=None):
@@ -856,27 +879,16 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
 
 
 def parse_promo_codes(text):
-    """Достаёт промокоды из ответа MineEVO.
-
-    MineEVO может показывать коды отдельными строками, через запятые или
-    прямо после слова «Промокод». Код не должен содержать пробелы, поэтому
-    собираем только токены без кириллических букв.
-    """
+    """Достаёт промокоды из ответа MineEVO, игнорируя слово [Промокод] в шапке."""
     if not text:
         return set()
 
+    clean = re.sub(r"<[^>]+>", " ", str(text))
     codes = set()
-    code_rx = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_+\-!?=./:]*$")
-    explicit_rx = re.compile(
-        r"(?:промокод|промо-код)\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9_+\-!?=./:]*)",
-        re.IGNORECASE,
-    )
+    code_rx = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_+\-!?=./:]{1,31}$")
+    ignored = {"ПРОМОКОД", "ПРОМО", "КОД", "CODE", "PROMO", "PROMOCODE"}
 
-    # Самый надёжный вариант — явное «Промокод CODE».
-    for match in explicit_rx.finditer(text or ""):
-        codes.add(match.group(1))
-
-    lines = (text or "").splitlines()
+    lines = clean.splitlines()
     header_index = next(
         (i for i, line in enumerate(lines)
          if "действующие промокоды" in line.lower()
@@ -884,47 +896,22 @@ def parse_promo_codes(text):
         None,
     )
 
-    if header_index is None:
-        return codes
-
-    # Иногда MineEVO помещает коды прямо в ту же строку, что и заголовок.
-    header_tail = re.split(r":", lines[header_index], maxsplit=1)[1] if ":" in lines[header_index] else ""
-    if header_tail:
-        for token in re.split(r"[,;|\s]+", header_tail):
-            token = token.strip("()[]{}<>\"'`.,;:—–")
-            if code_rx.fullmatch(token):
-                codes.add(token)
-
-    for raw_line in lines[header_index + 1:]:
-        line = raw_line.strip()
-        if not line:
-            continue
-
-        # Убираем типичные маркеры списка и Telegram code/backtick-обёртку.
-        line = re.sub(r"^[-•*·—]\s*", "", line)
-        line = re.sub(r"^\d+[.)]\s*", "", line)
-        line = line.replace("`", "").strip()
-
-        # Если строка состоит из нескольких кодов, поддерживаем запятую,
-        # точку с запятой и вертикальную черту как разделители.
-        parts = re.split(r"[,;|]+", line)
-        found_on_line = False
-        for part in parts:
-            part = part.strip()
-            if not part:
+    if header_index is not None:
+        for raw_line in lines[header_index + 1:]:
+            line = re.sub(r"^[-•*·—\d.)\s]+", "", raw_line).replace("`", "").strip()
+            if not line:
                 continue
-            for token in part.split():
-                token = token.strip("()[]{}<>\"'`.,;:—–")
-                if code_rx.fullmatch(token):
-                    codes.add(token)
-                    found_on_line = True
-
-        # Русский текст без кодов означает начало следующего блока ответа.
-        if not found_on_line and re.search(r"[А-Яа-яЁё]", line):
-            break
+            found_on_line = False
+            for part in re.split(r"[,;|]+", line):
+                for token in part.split():
+                    token = token.strip("()[]{}<>\"'`.,;:—–")
+                    if code_rx.fullmatch(token) and token.upper() not in ignored:
+                        codes.add(token.upper())
+                        found_on_line = True
+            if not found_on_line and re.search(r"[А-Яа-яЁё]", line):
+                break
 
     return codes
-
 
 def promo_is_activated(text, code):
     """Считает код активированным только по явному подтверждению MineEVO."""
@@ -939,11 +926,7 @@ def promo_is_activated(text, code):
 
 
 async def promo_send_and_wait(code, timeout=15.0):
-    """Отправляет «промо CODE» обычным текстом и ждёт ответ MineEVO.
-
-    Используется общий ask_mineevo(), поэтому промо не перехватывает ответы
-    других автоматизаций MineEVO и наоборот.
-    """
+    """Отправляет «промо CODE» обычным текстом и ждёт ответ MineEVO."""
     text = f"промо {code}"
     response = await ask_mineevo(text, timeout=timeout)
     logger.info(
@@ -961,7 +944,7 @@ async def promo_activate_code(code, attempts=1):
                 return False, ""
             try:
                 response = await promo_send_and_wait(code, timeout=15.0)
-                promo_text = (response.text or "").strip() if response else ""
+                promo_text = (response.raw_text or response.text or "").strip() if response else ""
                 logger.info("[PROMO] код %r: ответ MineEVO: %r", code, promo_text)
                 if promo_is_activated(promo_text, code):
                     return True, promo_text
@@ -981,27 +964,24 @@ async def promo_activate_code(code, attempts=1):
 
 async def promo_activate_from_source(code):
     """Активирует код из исходного чата, если его ещё нет в promo_seen."""
+    global promo_last_report
     code = (code or "").strip().upper()
     if not code or config["mine_work_chat"] is None:
         return
 
-    seen = {
-        x.strip().upper() for x in config.get("promo_seen", "EVO,437,EVO2,DEV2").split(",") if x.strip()
-    }
+    seen = get_promo_seen()
     if code in seen:
+        promo_last_report = f"Источник: код {code} пропущен (уже в promo_seen)"
         logger.info("[PROMO] код %r уже есть в promo_seen", code)
         return
 
     logger.info("[PROMO] найден новый код в исходном чате: %r", code)
-    ok, _ = await promo_activate_code(code)
+    ok, reply_text = await promo_activate_code(code)
+    promo_last_report = f"Источник: попытка {code} -> {reply_text[:80] or 'нет ответа'}"
     if ok:
         seen.add(code)
-        config["promo_seen"] = ",".join(sorted(seen))
-        save_config()
+        set_promo_seen(seen)
         logger.info("[PROMO] код %r успешно активирован из исходного чата", code)
-
-
-
 
 async def daily_work_loop():
     """Ежедневно отправляет бонусы в личку MineEVO в 08:10 МСК."""
@@ -1054,6 +1034,7 @@ async def daily_work_loop():
 
 
 async def promo_loop():
+    global promo_last_report
     while True:
         try:
             if config["mine_work_chat"] is not None:
@@ -1061,37 +1042,36 @@ async def promo_loop():
                     response = await ask_mineevo("промо", timeout=10.0)
                 except Exception as exc:
                     logger.warning("[PROMO] Не удалось получить список промокодов: %s", exc)
+                    promo_last_report = f"Ошибка запроса списка: {type(exc).__name__}"
                     response = None
 
                 if response:
-                    response_text = response.text or ""
+                    response_text = response.raw_text or response.text or ""
                     codes = parse_promo_codes(response_text)
-                    seen = {
-                        x.strip().upper() for x in
-                        config.get("promo_seen", "EVO,437,EVO2,DEV2").split(",") if x.strip()
-                    }
+                    seen = get_promo_seen()
+                    new_codes = sorted(codes - seen)
+                    promo_last_report = (
+                        f"Список: найдено {sorted(codes) or 'пусто'}, "
+                        f"к активации {new_codes or 'нет'}"
+                    )
 
                     logger.info(
                         "[PROMO] найдено кодов: %s; promo_seen: %s",
                         sorted(codes), sorted(seen),
                     )
-
-                    new_codes = sorted(codes - seen)
                     logger.info("[PROMO] найдено новых кодов: %d: %s", len(new_codes), new_codes)
                     for code in new_codes:
                         logger.info("[PROMO] активирую код %r", code)
                         ok, promo_text = await promo_activate_code(code)
+                        promo_last_report = f"Попытка {code} -> {promo_text[:80] or 'нет ответа'}"
                         if ok:
                             seen.add(code)
-                            config["promo_seen"] = ",".join(sorted(seen))
-                            save_config()
+                            set_promo_seen(seen)
                             logger.info(
                                 "[PROMO] код %r успешно активирован и добавлен в promo_seen",
                                 code,
                             )
                         else:
-                            # Не добавляем неактивированный/истёкший код в promo_seen.
-                            # Он будет проверен снова при следующем списке действующих кодов.
                             logger.info(
                                 "[PROMO] код %r не активирован; в promo_seen не добавлен",
                                 code,
@@ -1104,9 +1084,7 @@ async def promo_loop():
             logger.exception("Ошибка автоматической проверки промокодов")
             await asyncio.sleep(60)
 
-
 THX_TRIGGER = "активировал(а) бустер!"
-
 
 async def send_thx():
     global thx_reply_deadline
@@ -1116,8 +1094,7 @@ async def send_thx():
         thx_reply_deadline = time.time() + 30
         logger.info("Отправлен Thx в личку с %s", THX_BOT)
     except Exception:
-        logger.exception("Не удалось отправить Thx")
-
+        logger.exception("Не удалось отправить Thx")        
 
 LM_PROBE_SUM = os.environ.get("LM_PROBE_SUM", "1T")
 LM_INTERVAL_SECONDS = 60
@@ -1586,7 +1563,7 @@ def make_tc_output(template_text, target_names, quantity=1.0):
     tc_order = [
         "✉️", "🧧", "📦", "🗳️", "🕋", "💎", "🎲", "🌌",
         "💼", "👜", "🧳", "🧰", "👝", "🥡", "🥚", "🎫",
-        "💳", "🎇", "🪅",
+        "💳", "🎇", "🪅", "💸", 
     ]
 
     if len(target_emojis) == 1:
@@ -2960,12 +2937,7 @@ async def register_handlers():
         match = event.pattern_match
         action = match.group(1)
         code = (match.group(2) or "").upper()
-        seen = {
-            x.strip().upper() for x in config.get("promo_seen", "EVO,437,EVO2,DEV2").split(",")
-            if x.strip()
-        }
-        if not config.get("promo_seen"):
-            seen.update({"EVO", "437", "EVO2", "DEV2"})
+        seen = get_promo_seen()
 
         if not action or not code:
             lines = ["📋 <b>promo_seen:</b>"]
@@ -2973,10 +2945,13 @@ async def register_handlers():
                 lines.extend(f"<code>{item}</code>" for item in sorted(seen))
             else:
                 lines.append("<code>пусто</code>")
+            safe_report = str(promo_last_report).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             lines.extend([
                 "",
-                "Добавить: <code>.promoseen</code> +[КОД]",
-                "Удалить: <code>.promoseen</code> -[КОД]",
+                f"🩺 <b>Последняя проверка:</b> <i>{safe_report}</i>",
+                "",
+                "Добавить: <code>.promoseen +КОД</code>",
+                "Удалить: <code>.promoseen -КОД</code>",
             ])
             return await answer_and_delete(event, "\n".join(lines))
 
@@ -2986,8 +2961,7 @@ async def register_handlers():
                     event, f"⚠️ Код <code>{code}</code> уже находится в <b>promo_seen</b>."
                 )
             seen.add(code)
-            config["promo_seen"] = ",".join(sorted(seen))
-            save_config()
+            set_promo_seen(seen)
             listing = "\n".join(f"• <code>{item}</code>" for item in sorted(seen)) or "<code>пусто</code>"
             return await answer_and_delete(
                 event, f"✅ Код <code>{code}</code> добавлен в <b>promo_seen</b>.\n\n<b>Текущий список:</b>\n{listing}"
@@ -2998,8 +2972,7 @@ async def register_handlers():
                 event, f"⚠️ Код <code>{code}</code> отсутствует в <b>promo_seen</b>."
             )
         seen.remove(code)
-        config["promo_seen"] = ",".join(sorted(seen))
-        save_config()
+        set_promo_seen(seen)
         listing = "\n".join(f"• <code>{item}</code>" for item in sorted(seen)) or "<code>пусто</code>"
         await answer_and_delete(
             event, f"✅ Код <code>{code}</code> удалён из <b>promo_seen</b>.\n\n<b>Текущий список:</b>\n{listing}"
@@ -3513,6 +3486,15 @@ async def register_handlers():
         stop_event = asyncio.Event()
         active_tasks[chat_id] = {"stop_event": stop_event}
         interval_label = format_duration_seconds(round(interval_seconds))
+        chat_obj = await event.get_chat()
+        raw_chat_name = getattr(chat_obj, "title", None) or (
+            f"{getattr(chat_obj, 'first_name', '')} {getattr(chat_obj, 'last_name', '')}".strip()
+        ) or f"ID {chat_id}"
+        username = getattr(chat_obj, "username", None)
+        if username:
+            raw_chat_name += f" (@{username})"
+        chat_name = raw_chat_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
         await event.delete()
         repeat_preview = text if source is None else (source.raw_text or "[медиа-сообщение]")
         repeat_preview = (repeat_preview or "[медиа-сообщение]").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -3520,6 +3502,7 @@ async def register_handlers():
         await send_repeat_status(
             chat_id,
             f"🚀 <b>Повтор запущен.</b>\n"
+            f"Чат: <code>{chat_name}</code>\n"
             f"Количество: <code>{count}</code>\n"
             f"Интервал: <code>{interval_label}</code>{random_label}\n"
             f"Текст: <code>{repeat_preview}</code>\n"
@@ -3558,22 +3541,28 @@ async def register_handlers():
                     await client.send_message(chat_id, text)
                 sent += 1
 
+            summary_details = (
+                f"Чат: <code>{chat_name}</code>\n"
+                f"Отправлено: <code>{sent}/{count}</code>\n"
+                f"Интервал: <code>{interval_label}</code>{random_label}\n"
+                f"Текст: <code>{repeat_preview}</code>"
+            )
             if stop_event.is_set():
                 await send_repeat_status(
                     chat_id,
-                    f"⛔ <b>Повтор остановлен.</b> Отправлено <code>{sent}/{count}</code>.",
+                    f"⛔ <b>Повтор остановлен.</b>\n{summary_details}",
                 )
             else:
                 await send_repeat_status(
                     chat_id,
-                    f"✅ <b>Повтор завершён.</b> Отправлено <code>{sent}/{count}</code>.",
+                    f"✅ <b>Повтор завершён.</b>\n{summary_details}",
                 )
         except Exception:
             logger.exception("Ошибка .repeat в чате %s", chat_id)
             try:
                 await send_repeat_status(
                     chat_id,
-                    f"⚠️ <b>Повтор прерван из-за ошибки.</b> Отправлено <code>{sent}/{count}</code>.",
+                    f"⚠️ <b>Повтор прерван из-за ошибки.</b>\n{summary_details}",
                 )
             except Exception:
                 logger.exception("Не удалось отправить статус ошибки .repeat")
@@ -3782,6 +3771,21 @@ async def register_handlers():
             )
 
 
+    def _format_calc_time(seconds):
+        if seconds < 1e-6:
+            return f"{seconds * 1e9:.1f} нс"
+        if seconds < 1e-3:
+            return f"{seconds * 1e6:.2f} мкс"
+        if seconds < 1:
+            return f"{seconds * 1e3:.2f} мс"
+        if seconds < 60:
+            return f"{seconds:.3f} с"
+        minutes, sec = divmod(seconds, 60)
+        if minutes < 60:
+            return f"{int(minutes)} мин {sec:.2f} с"
+        hours, minutes = divmod(minutes, 60)
+        return f"{int(hours)} ч {int(minutes)} мин {sec:.1f} с"
+
     @client.on(events.NewMessage(
         outgoing=True, pattern=r"^\.calc(?:\s+(all\b)?\s*(.*))?$"
     ))
@@ -3825,8 +3829,9 @@ async def register_handlers():
                             f"{i}. <code>{step}</code>" for i, step in enumerate(steps, 1)
                         )
             elapsed = time.perf_counter() - started_at
-            output += f"\n\n<small>⏱ Время обработки: {elapsed:.3f} с</small>"
+            output += f"\n\n<small>⏱ Время обработки: {_format_calc_time(elapsed)}</small>"
             await event.edit(output[:3900], parse_mode="html")
+
         except Exception as exc:
             logger.info(".calc failed (%s)", type(exc).__name__)
             await answer_and_delete(
@@ -3964,10 +3969,11 @@ async def register_handlers():
 
         text = event.raw_text or ""
         match = re.search(
-            r"пиши\s+в\s+боте\s*:\s*промо\s+\[?([^\]\s]+)\]?",
+            r"пиши\s+в\s+боте\s*:\s*промо\s+\[?`?([A-Za-z0-9_+\-!?=./:]{2,32})`?\]?",
             text,
             re.IGNORECASE,
         )
+
         if not match:
             return
 

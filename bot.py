@@ -408,7 +408,7 @@ async def helper_media_upload_handler(update: Update, context: ContextTypes.DEFA
 
 # HelperBot information menu. The top-level menu intentionally has four
 # one-column buttons; detailed topics are opened from nested menus.
-MINEEVO_REFERRAL_URL = os.environ.get("MINEEVO_REFERRAL_URL", "").strip()
+MINEEVO_REFERRAL_URL = os.environ.get("MINEEVO_REFERRAL_URL", "https://t.me/mine_evo_bot?start=ref6265692720")
 HELPER_MENU = ReplyKeyboardMarkup(
     [["🎮 Что такое MineEVO?"], ["🤖 Что такое Golden Userbot?"],
      ["⚙️ Как подключить Golden Userbot?"], ["📚 Подробная документация"]],
@@ -416,55 +416,135 @@ HELPER_MENU = ReplyKeyboardMarkup(
 )
 INFO_TEXTS = {
     "mineevo": (
-        "🎮 <b>Что такое MineEVO?</b>\n\n"
-        "MineEVO — Telegram-игра с развитием персонажа, ресурсами, заданиями и боссами.\n\n"
-        "При первом запуске игры по реферальной ссылке приглашаемый пользователь "
-        "получит приз после достижения 30-го уровня. Пригласивший также получает бонус. "
-        "Какой именно приз — не раскрываем.\n\n"
-        "⚠️ Если впервые запустить MineEVO без реферальной ссылки, бонус не будет "
-        "начислен. Привязать аккаунт по реферальной ссылке позже уже нельзя."
+        "⛏ <a href=\"https://t.me/mine_evo_bot?start=ref6265692720\"><b>Симулятор шахтёра прямо в Telegram — MineEVO!</b></a>\n\n"
+        "<b>Что тебя ждёт внутри:</b>\n"
+        "⛏ <b>Копай и продавай руду</b> прямо в чате\n"
+        "🔥 <b>Прокачивай навыки</b> <i>(начни с мощности кирки и шанса плазмы!)</i>\n"
+        "💎 <b>Собирай редкие коллекции</b> и открывай кейсы\n"
+        "🔫 <b>Улучшай экипировку:</b> оружие и броня дают особые способности\n"
+        "🦖 <b>Сражайся с боссами</b> (наземными и летающими) за редкие материалы\n"
+        "🧭 <b>Отправляйся в экспедиции</b> за ресурсами и деталями для крафта\n"
+        "🎨 <b>Выбивай редкие скины</b> для ника из косметических кейсов\n"
+        "🏰 <b>Создай свой клан</b>, торгуй и обменивайся с другими игроками\n"
+        "⚡ <b>Находи и крафти</b> мощные бустеры\n"
+        "🤖 <b>Построй автоматический бур</b> для пассивного дохода\n"
+        "🏆 <b>Вырвись в топ</b> лучших игроков\n"
+        "👥 <b>Тысячи активных игроков</b> каждый день — <i>в комьюнити всегда помогут</i>\n\n"
+        "⛔ <u><b>ИГРА ПОЛНОСТЬЮ БЕЗ РЕКЛАМЫ!</b></u>\n\n"
+        "🔗 <b>Полезные ресурсы проекта:</b>\n"
+        "💬 Официальный игровой чат: @mineevochat\n"
+        "📣 Новости и промокоды: @mine_evo_news\n"
+        "👨‍💻 Канал разработчика: @mine_evo_dev\n"
+        "💭 Чат разработчика <i>(общение и трейды)</i>: @mine_evo_dev_chat\n"
+        "📖 Подробный гайд по игре: <a href=\"https://mineevo.com/guide/\">mineevo.com/guide</a>\n\n"
+        "🎁 <b>Как забрать стартовые бонусы</b> <i>(нажми на код, чтобы скопировать)</i>:\n"
+        "1️⃣ Напиши боту слово <code>Промо</code>, чтобы увидеть список всех актуальных промокодов, например:\n"
+        "<blockquote><code>Промо EVO</code>\n"
+        "<code>Промо 437</code>\n"
+        "<code>Промо EVO2</code>\n"
+        "<code>Промо DEV2</code></blockquote>\n\n"
+        "2️⃣ А вот <b>секретные промокоды</b>, которых нет в общем списке — вводи их сразу, чтобы забрать крутые подарки:\n"
+        "<blockquote><code>Промо динозавр</code>\n"
+        "<code>Промо RoMango</code>\n"
+        "<code>Промо плазма</code></blockquote>\n\n"
+        "📅 <b>Не забывай забирать награды раз в 24 часа командами:</b>\n"
+        "• <code>Ежедневный бонус</code>\n"
+        "• <code>Сорвать бананы</code>\n\n"
+        "🎉 <b>А когда дойдёшь до 30 уровня, тебя ждёт особая награда!</b>\n\n"
+        "<i>Увлекательная прокачка и приятная атмосфера ждут тебя прямо сейчас!</i>\n"
+        "👉 <b>Начать игру:</b> https://t.me/mine_evo_bot?start=ref6265692720"
     ),
     "golden": (
         "🤖 <b>Что такое Golden Userbot?</b>\n\n"
-        "Golden Userbot — пользовательский Telegram-клиент для автоматизации "
-        "повторяющихся действий и работы с MineEVO. HelperBot публикует inline-"
-        "сообщения и обслуживает кнопки.\n\n"
-        "Юзербот авторизуется как Telegram-аккаунт владельца. Поэтому другой человек "
-        "не может просто воспользоваться уже подключённым экземпляром: ему нужна "
-        "собственная установка и собственная сессия. Никому не передавайте StringSession, "
-        "API Hash или токены."
+        "Простыми словами — это <b>умный помощник для твоего Telegram</b>. "
+        "Он берёт на себя всю скучную рутину в <b>MineEVO</b> и добавляет удобные фишки в обычные чаты.\n\n"
+        "💡 <b>Как это работает?</b>\n"
+        "Бот подключается прямо к твоему аккаунту, а <b>я (HelperBot)</b> помогаю ему "
+        "отправлять красивые сообщения с картинками и кнопками. Тебе нужно только "
+        "написать короткую команду с точкой в начале <i>(например, <code>.help</code>)</i>.\n\n"
+        "✨ <b>Что умеет помощник:</b>\n"
+        "🎁 <b>Ловит халяву:</b> сам находит новые промокоды и мгновенно активирует их, "
+        "благодарит за бустеры (<code>Thx</code>) и каждый день забирает бонусы с бананами.\n"
+        "💸 <b>Переводит лимиты:</b> сам считает, сколько можно перевести игроку, и отправляет "
+        "деньги по очереди без твоего участия (<code>.lm</code>).\n"
+        "💱 <b>Считает курсы:</b> моментально переводит ресурсы и валюты по актуальному курсу "
+        "одной командой (<code>.tc</code>).\n"
+        "🔁 <b>Повторяет сообщения:</b> отправляет любой текст или картинку через нужное время "
+        "сколько угодно раз (<code>.repeat</code>).\n"
+        "🧮 <b>Решает примеры и уравнения:</b> встроенный умный калькулятор с пошаговым "
+        "разбором ответа (<code>.calc</code>).\n"
+        "🔘 <b>Делает красивые посты:</b> прикрепляет цветные кнопки-ссылки к твоим "
+        "сообщениям и фото (<code>.urlbtn</code>).\n\n"
+        "🔒 <b>Важно про безопасность:</b>\n"
+        "<blockquote>Твой помощник работает <b>только на твоём аккаунте</b>. Другой человек не сможет "
+        "им управлять — каждому нужна своя настройка. <u>Никому и никогда не отправляй</u> "
+        "свои ключи доступа (<code>STRING_SESSION</code>, <code>API_HASH</code> и токены)!</blockquote>"
     ),
     "setup": (
         "⚙️ <b>Как подключить Golden Userbot?</b>\n\n"
-        "1. Создайте собственного Telegram-бота через BotFather.\n"
-        "2. Подготовьте Telegram API ID и API Hash и StringSession своего аккаунта.\n"
-        "3. Разверните проект на поддерживаемом хостинге и задайте переменные окружения "
-        "из документации: BUTTON_BOT_TOKEN, HELPER_SECRET, API_ID, API_HASH и STRING_SESSION.\n"
-        "4. Укажите WEBHOOK_URL (или используйте RENDER_EXTERNAL_URL) и запустите сервис.\n\n"
-        "Не публикуйте секреты и не используйте чужую StringSession."
+        "Установка бесплатная и занимает около 10 минут. Всё делается по шагам:\n\n"
+        "1️⃣ <b>Создай бота-помощника:</b>\n"
+        "Зайди в @BotFather, создай нового бота, скопируй его токен и обязательно "
+        "включи для него режим <b>Inline Mode</b> в настройках.\n\n"
+        "2️⃣ <b>Получи ключи от своего аккаунта:</b>\n"
+        "На официальном сайте <a href=\"https://my.telegram.org\">my.telegram.org</a> "
+        "возьми свои <code>API_ID</code> и <code>API_HASH</code>, а затем сгенерируй "
+        "ключ входа <code>STRING_SESSION</code> <i>(подробная инструкция с картинками "
+        "и командами для телефона есть в нашей документации)</i>.\n\n"
+        "3️⃣ <b>Запусти бота на сервере (например, Render):</b>\n"
+        "Загрузи проект к себе, впиши полученные ключи в настройки (<b>Environment Variables</b>): "
+        "<code>BUTTON_BOT_TOKEN</code>, <code>API_ID</code>, <code>API_HASH</code>, "
+        "<code>STRING_SESSION</code>, <code>HELPER_SECRET</code> <i>(придумай любой сложный пароль)</i> "
+        "и <code>WEBHOOK_URL</code> <i>(ссылка на твой сервер)</i>.\n\n"
+        "4️⃣ <b>Настрой чаты в Telegram:</b>\n"
+        "После запуска напиши <code>.help</code> в любом чате, чтобы увидеть все команды, "
+        "и отправь <code>.work</code> в группу с MineEVO.\n\n"
+        "🔐 <b>Главное правило:</b>\n"
+        "<blockquote><u>Никому и никуда не скидывай</u> свои ключи и токен! "
+        "По ним можно войти в твой аккаунт.</blockquote>"
     ),
     "docs": (
         "📚 <b>Подробная документация</b>\n\n"
-        "Полное описание установки, настроек, переменных окружения и команд находится "
-        "в README репозитория Golden Userbot."
-    ),
-    "invite": (
-        "👥 <b>Как пригласить в MineEVO</b>\n\n"
-        "Передайте человеку свою реферальную ссылку и попросите впервые открыть игру "
-        "именно по ней. После первого запуска привязать аккаунт задним числом нельзя."
+        "Вся полная информация по проекту собрана на нашей официальной странице на <b>GitHub</b>:\n\n"
+        "📖 <b>Что ты там найдёшь:</b>\n"
+        "• Пошаговую инструкцию по установке с нуля <i>(включая гайд для телефона через Termux)</i>\n"
+        "• Полный список всех команд с живыми примерами\n"
+        "• Описание всех настроек и переменных окружения\n"
+        "• Правила безопасности и историю обновлений проекта\n\n"
+        "🔗 <b>Открыть репозиторий:</b>\n"
+        "<a href=\"https://github.com/Daniil-Ky/Golden_Userbot\">github.com/Daniil-Ky/Golden_Userbot</a>"
     ),
     "clan": (
         "🏆 <b>Клан Golden Newbies</b>\n\n"
-        "Golden Newbies - твой новый дом! Ты уже не нуб, но ещё не топ? Ты выкачал "
-        "перса, но играешь в соло? Пора это менять! Это клан для прокачанных новичков.\n\n"
-        "Техническое имя клана: <code>Golden_Newbies</code>."
+        "<b>Golden Newbies</b> — твой новый игровой дом!\n\n"
+        "Ты уже разобрался в игре и не нуб, но ещё не в мировом топе? "
+        "Прокачал персонажа, но скучно играть в одиночку? Пора это менять! "
+        "Мы собираем активных и прокачанных новичков для совместной игры и развития.\n\n"
+        "📋 <b>Как вступить в клан (2 простых шага):</b>\n"
+        "1️⃣ Сначала запусти саму игру по кнопке ниже <i>(если ещё не запускал — без этого бот не примет заявку в клан)</i>.\n"
+        "2️⃣ Нажми кнопку подтверждения <b>«Я запустил(а) MineEVO»</b>, чтобы получить кнопку вступления."
+    ),
+    "clan_join": (
+        "⚔️ <b>Финальный шаг — отправка заявки в клан</b>\n\n"
+        "Нажми на кнопку ниже, чтобы перейти в чат с ботом MineEVO.\n\n"
+        "⚠️ <b>Обрати внимание:</b>\n"
+        "<blockquote>Нажатие на кнопку <u>только вставит команду</u> <code>Клан вступить 2147</code> "
+        "в строку ввода сообщения. Чтобы заявка сработала и ты попал в клан, "
+        "<b>обязательно нажми кнопку отправки</b> в Telegram!</blockquote>"
     ),
 }
 
 INFO_KEYBOARDS = {
-    "mineevo": [[InlineKeyboardButton("Как пригласить в MineEVO", callback_data="info:invite")]],
-    "golden": [[InlineKeyboardButton("Почему другой человек не может пользоваться моим юзерботом?", callback_data="info:privacy")]],
-    "setup": [[InlineKeyboardButton("Приглашение в клан Golden Newbies", callback_data="info:clan")]],
+    "mineevo": [[InlineKeyboardButton("🏆 Клан Golden Newbies", callback_data="info:clan")]],
+    "golden": [[InlineKeyboardButton("🔒 Может ли другой человек пользоваться моим ботом?", callback_data="info:privacy")]],
+    "docs": [[InlineKeyboardButton("🌐 Открыть репозиторий на GitHub", url="https://github.com/Daniil-Ky/Golden_Userbot")]],
+    "clan": [
+        [InlineKeyboardButton("1️⃣ Запустить MineEVO", url=MINEEVO_REFERRAL_URL)],
+        [InlineKeyboardButton("2️⃣ ✅ Я запустил(а) MineEVO", callback_data="info:clan_join")],
+    ],
+    "clan_join": [
+        [InlineKeyboardButton("⚔️ Вступить в клан Golden Newbies", url="https://t.me/mine_evo_bot?text=%D0%9A%D0%BB%D0%B0%D0%BD+%D0%B2%D1%81%D1%82%D1%83%D0%BF%D0%B8%D1%82%D1%8C+2147")],
+    ],
 }
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -488,10 +568,6 @@ async def helper_info_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not key:
         return
     text = INFO_TEXTS[key]
-    if key == "mineevo" and MINEEVO_REFERRAL_URL:
-        text += "\n\n🔗 <a href=\"" + MINEEVO_REFERRAL_URL.replace("&", "&amp;").replace("\"", "&quot;") + "\">Открыть MineEVO по реферальной ссылке</a>"
-    if key == "docs":
-        text += "\n\nhttps://github.com/Daniil-Ky/Golden_Userbot"
     keyboard = INFO_KEYBOARDS.get(key)
     await message.reply_text(
         text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
@@ -505,15 +581,31 @@ async def helper_info_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     key = query.data.split(":", 1)[1]
     await query.answer()
     if key == "privacy":
-        text = ("🔐 <b>Почему другой человек не может пользоваться вашим юзерботом?</b>\n\n"
-                "Юзербот работает от имени Telegram-аккаунта, который авторизован в StringSession. "
-                "Другому человеку нужна собственная установка и собственная сессия. "
-                "Не передавайте сессию, API Hash и токены.")
+        text = (
+            "🔒 <b>Почему другой человек не может пользоваться твоим ботом?</b>\n\n"
+            "Юзербот — это не обычный общий бот из поиска, а программа, которая "
+            "привязана <b>лично к твоему аккаунту Telegram</b> через ключ входа "
+            "(<code>STRING_SESSION</code>).\n\n"
+            "💡 <b>Что это значит на практике:</b>\n"
+            "• Все команды работают только от твоего имени и в твоих чатах.\n"
+            "• Другой человек не сможет подключиться к твоему запущенному боту со своего аккаунта.\n"
+            "• Чтобы у друга работал такой же помощник, ему нужно <b>самостоятельно</b> "
+            "настроить его на свои ключи по инструкции.\n\n"
+            "⚠️ <b>Правило безопасности:</b>\n"
+            "<blockquote><u>Никогда не давай</u> друзьям свой <code>STRING_SESSION</code>, "
+            "<code>API_HASH</code> или токен бота — это равносильно передаче пароля от аккаунта.</blockquote>"
+        )
     else:
         text = INFO_TEXTS.get(key)
     if not text:
         return
-    await query.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=HELPER_MENU)
+    keyboard = INFO_KEYBOARDS.get(key)
+    await query.message.reply_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+        reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else HELPER_MENU,
+    )
 
 _application = None
 _webhook_path = None
@@ -525,13 +617,13 @@ async def initialize():
     _application = Application.builder().token(BOT_TOKEN).build()
     _application.add_handler(CommandHandler("start", start_command))
     _application.add_handler(CallbackQueryHandler(helper_info_callback, pattern=r"^info:"))
-    _application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, helper_info_message))
-    _application.add_handler(InlineQueryHandler(inline_handler))
-    _application.add_handler(ChosenInlineResultHandler(chosen_inline_result_handler))
     _application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & (filters.PHOTO | filters.Document.IMAGE),
         helper_media_upload_handler,
     ))
+    _application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & ~filters.PHOTO & ~filters.Document.ALL, helper_info_message))
+    _application.add_handler(InlineQueryHandler(inline_handler))
+    _application.add_handler(ChosenInlineResultHandler(chosen_inline_result_handler))
     _application.add_handler(CallbackQueryHandler(callback_handler))
     await _application.initialize()
     await _application.start()
