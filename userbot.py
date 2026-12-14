@@ -196,6 +196,8 @@ bo_timer_records = {}
 bo_timer_selection = None
 ask_mineevo_lock = asyncio.Lock()
 mineevo_bot_id = 5522271758
+MINE_MESSAGE_INTERVAL = 60.0
+mine_last_message_at = None
 promo_lock = asyncio.Lock()
 # MineEVO rejects callback presses made too close together.  This limiter
 # is shared by MineEVO automation and .evo so every button press is separated
@@ -792,8 +794,16 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
         value = (getattr(message, "raw_text", None) or "").strip().lower()
         return value.startswith("ожидайте")
 
+    global mine_last_message_at
     async with ask_mineevo_lock:
+        loop = asyncio.get_running_loop()
+        if mine_last_message_at is not None:
+            wait = (mine_last_message_at + MINE_MESSAGE_INTERVAL) - loop.time()
+            if wait > 0:
+                logger.info("[MINE] Жду %.1f сек. перед отправкой запроса %r", wait, text)
+                await asyncio.sleep(wait)
         sent = await client.send_message(target_chat, text)
+        mine_last_message_at = asyncio.get_running_loop().time()
         logger.info(
             "[MINE] запрос отправлен (chat_id=%s, message_id=%s)",
             target_chat, sent.id
@@ -1183,13 +1193,16 @@ def lm_jobs_ahead(target):
         ahead += max(0, int(job.get('remaining', 0)))
     return ahead
 
-
 def lm_eta_seconds(target):
     """ETA until a target job is fully finished, including all jobs before it."""
     loop = asyncio.get_running_loop()
+    last_ts = max(
+        (ts for ts in (lm_last_send_at, mine_last_message_at) if ts is not None),
+        default=None,
+    )
     remaining_wait = 0
-    if lm_last_send_at is not None:
-        remaining_wait = max(0, lm_last_send_at + LM_INTERVAL_SECONDS - loop.time())
+    if last_ts is not None:
+        remaining_wait = max(0, last_ts + LM_INTERVAL_SECONDS - loop.time())
 
     ahead = lm_jobs_ahead(target)
     target_remaining = max(0, int(target.get('remaining', 0)))
@@ -1201,7 +1214,6 @@ def lm_eta_seconds(target):
         return int(remaining_wait + max(0, target_remaining - 1) * LM_INTERVAL_SECONDS + 0.999)
     return int(remaining_wait + ahead * LM_INTERVAL_SECONDS + max(0, target_remaining - 1) * LM_INTERVAL_SECONDS + 0.999)
 
-
 def lm_queue_position(target):
     if lm_state is target:
         return 0
@@ -1210,20 +1222,22 @@ def lm_queue_position(target):
             return idx
     return None
 
-
 async def lm_wait_global_slot():
     """Wait for the single global 60-second transfer slot."""
     loop = asyncio.get_running_loop()
     while True:
         while lm_paused:
             await asyncio.sleep(0.1)
-        if lm_last_send_at is None:
+        last_ts = max(
+            (ts for ts in (lm_last_send_at, mine_last_message_at) if ts is not None),
+            default=None,
+        )
+        if last_ts is None:
             return
-        wait = (lm_last_send_at + LM_INTERVAL_SECONDS) - loop.time()
+        wait = (last_ts + LM_INTERVAL_SECONDS) - loop.time()
         if wait <= 0:
             return
         await asyncio.sleep(wait)
-
 
 async def lm_get_max_transfer(job, retries=3):
     """Получить актуальный максимум перед переводами игроку.
@@ -3344,9 +3358,13 @@ async def register_handlers():
         lines.append(f"📦 <b>Всего осталось переводов:</b> <code>{total_remaining}</code>")
 
         loop = asyncio.get_running_loop()
+        last_ts = max(
+            (ts for ts in (lm_last_send_at, mine_last_message_at) if ts is not None),
+            default=None,
+        )
         cooldown = 0
-        if lm_last_send_at is not None:
-            cooldown = max(0, int(lm_last_send_at + LM_INTERVAL_SECONDS - loop.time() + 0.999))
+        if last_ts is not None:
+            cooldown = max(0, int(last_ts + LM_INTERVAL_SECONDS - loop.time() + 0.999))
         lines.append(f"⏱ <b>До следующего слота:</b> <code>{format_duration_seconds(cooldown)}</code>")
         await event.edit("\n".join(lines))
 
@@ -3492,13 +3510,12 @@ async def register_handlers():
         active_tasks[chat_id] = {"stop_event": stop_event}
         interval_label = format_duration_seconds(round(interval_seconds))
         chat_obj = await event.get_chat()
-        raw_chat_name = getattr(chat_obj, "title", None) or (
-            f"{getattr(chat_obj, 'first_name', '')} {getattr(chat_obj, 'last_name', '')}".strip()
-        ) or f"ID {chat_id}"
+        first = getattr(chat_obj, "first_name", None) or ""
+        last = getattr(chat_obj, "last_name", None) or ""
+        raw_chat_name = getattr(chat_obj, "title", None) or f"{first} {last}".strip() or f"ID {chat_id}"
+        safe_title = raw_chat_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         username = getattr(chat_obj, "username", None)
-        if username:
-            raw_chat_name += f" (@{username})"
-        chat_name = raw_chat_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        chat_display = f"<code>{safe_title}</code> (@{username})" if username else f"<code>{safe_title}</code>"
 
         await event.delete()
         repeat_preview = text if source is None else (source.raw_text or "[медиа-сообщение]")
@@ -3507,7 +3524,7 @@ async def register_handlers():
         await send_repeat_status(
             chat_id,
             f"🚀 <b>Повтор запущен.</b>\n"
-            f"Чат: <code>{chat_name}</code>\n"
+            f"Чат: {chat_display}\n"
             f"Количество: <code>{count}</code>\n"
             f"Интервал: <code>{interval_label}</code>{random_label}\n"
             f"Текст: <code>{repeat_preview}</code>\n"
@@ -3547,7 +3564,7 @@ async def register_handlers():
                 sent += 1
 
             summary_details = (
-                f"Чат: <code>{chat_name}</code>\n"
+                f"Чат: {chat_display}\n"
                 f"Отправлено: <code>{sent}/{count}</code>\n"
                 f"Интервал: <code>{interval_label}</code>{random_label}\n"
                 f"Текст: <code>{repeat_preview}</code>"
@@ -3636,38 +3653,23 @@ async def register_handlers():
             if response is None:
                 return await answer_and_delete(event, "⚠️ MineEVO не ответил.")
 
-            if published.get("token"):
-                token = published["token"]
-                inline_message_id = helper_inline_ids.get(token)
-                for _ in range(50):
-                    if inline_message_id:
-                        break
-                    await asyncio.sleep(0.1)
-                    inline_message_id = helper_inline_ids.get(token)
-                if not inline_message_id:
-                    raise RuntimeError("Helper не передал inline_message_id для обновления .evo")
+            if published.get("sent"):
+                try:
+                    await published["sent"].delete()
+                except Exception:
+                    pass
 
-                data, callback_links = _message_to_helper_data(response, event.chat_id)
-                link = published["link"]
-                link.update({
-                    "source_chat": response.chat_id,
-                    "source_message_id": response.id,
-                    "callback_links": callback_links,
-                })
-                await update_helper_inline_message(response, link, inline_message_id)
-                helper_publications[token]["source_link"] = link
-            else:
-                data, callback_links = _message_to_helper_data(response, event.chat_id)
-                source_link = {
-                    "source_chat": response.chat_id,
-                    "source_message_id": response.id,
-                    "destination_chat": event.chat_id,
-                    "callback_links": callback_links,
-                }
-                await publish_through_helper(
-                    data, event.chat_id, reply_to=reply_to,
-                    source_link=source_link, media_message=response,
-                )
+            data, callback_links = _message_to_helper_data(response, event.chat_id)
+            source_link = {
+                "source_chat": response.chat_id,
+                "source_message_id": response.id,
+                "destination_chat": event.chat_id,
+                "callback_links": callback_links,
+            }
+            await publish_through_helper(
+                data, event.chat_id, reply_to=reply_to,
+                source_link=source_link, media_message=response,
+            )
             await event.delete()
         except Exception as exc:
             logger.exception("Ошибка .evo")
