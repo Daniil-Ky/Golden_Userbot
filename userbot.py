@@ -233,6 +233,24 @@ async def answer_and_delete(event, text, delay=STATUS_MESSAGE_LIFETIME):
     return msg
 
 
+async def get_cross_reply(event):
+    """Получает сообщение, на которое дан ответ, даже если оно из другого чата."""
+    if not event.is_reply:
+        return None
+    msg = await event.get_reply_message()
+    if msg:
+        return msg
+    reply_header = getattr(event.message, "reply_to", None)
+    msg_id = getattr(reply_header, "reply_to_msg_id", None)
+    peer = getattr(reply_header, "reply_to_peer_id", None)
+    if msg_id and peer:
+        try:
+            return await client.get_messages(peer, ids=msg_id)
+        except Exception as exc:
+            logger.warning("Не удалось получить cross-chat reply: %s", type(exc).__name__)
+    return None
+
+
 async def home(request):
     return web.Response(text="Golden Userbot is running")
 
@@ -3406,43 +3424,53 @@ async def register_handlers():
     async def urlbtn_handler(event):
         raw = event.pattern_match.group(1) or ""
         text, button_rows = parse_urlbtn(raw)
+        replied_message = await get_cross_reply(event) if event.is_reply else None
+
+        entities = None
+        if not text and replied_message:
+            raw_replied = replied_message.raw_text or ""
+            if raw_replied:
+                try:
+                    text = telethon_html.unparse(raw_replied, replied_message.entities or [])
+                    text = re.sub(r"<emoji\s+id=[\"'](\d+)[\"']>", r'<tg-emoji emoji-id="\1">', text)
+                    text = text.replace("</emoji>", "</tg-emoji>")
+                except Exception:
+                    text = raw_replied.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                entities = _telethon_entities_to_bot_api(replied_message)
+            elif _has_inline_image(replied_message):
+                text = " "
+
         if not text or not button_rows:
             return await answer_and_delete(
                 event,
                 "<b>Создание сообщения с URL-кнопками</b>\n\n"
-                "<b>Формат:</b>\n"
+                "<b>Формат 1 (своим текстом):</b>\n"
                 "<code>.urlbtn Текст сообщения\n"
                 "Текст кнопки - https://example.com</code>\n\n"
-                "Обычный текст может занимать несколько строк. Кнопками становятся "
-                "только завершающие строки, записанные в формате "
-                "<code>Название - URL</code>.\n\n"
+                "<b>Формат 2 (ответ на сообщение из любого чата):</b>\n"
+                "Ответь на сообщение (текст или фото) и напиши только кнопки:\n"
+                "<code>.urlbtn Текст кнопки - https://example.com</code>\n\n"
                 "<b>Несколько кнопок в одной строке:</b>\n"
                 "<code>Кнопка 1 - https://example.com | Кнопка 2 - https://example.org</code>\n\n"
                 "<b>Цвет кнопки:</b> добавь в конец определения "
                 "<code>- style:green</code>, <code>- style:blue</code> или "
                 "<code>- style:red</code>. Также доступны названия стилей "
-                "<code>success</code>, <code>primary</code>, <code>danger</code>.\n\n"
-                "<b>Пример:</b>\n"
-                "<code>.urlbtn Привет!\nЭто обычный текст в двух строках.\n"
-                "Открыть сайт - https://example.com - style:green | Канал - https://t.me/example - style:blue\n"
-                "Подробнее - https://example.org - style:red</code>\n\n"
-                "Можно отправить фотографию, написав .urlbtn, текст и кнопки "
-                "прямо в её подписи. Фотография, текст и кнопки будут опубликованы "
-                "вместе одним сообщением. Также поддерживается ответ командой "
-                "на уже отправленную фотографию."
+                "<code>success</code>, <code>primary</code>, <code>danger</code>."
             )
 
         data = {"text": text, "buttons": button_rows}
-        reply_to = event.reply_to_msg_id if event.is_reply else None
+        if entities:
+            data["entities"] = entities
 
-        # Preferred workflow: .urlbtn is written directly in the photo caption.
-        # In that case the command message itself is the media source.
-        # Keep the reply-to-photo workflow as a backwards-compatible fallback.
+        is_same_chat_reply = (
+            event.is_reply
+            and getattr(getattr(event.message, "reply_to", None), "reply_to_peer_id", None) is None
+        )
+        reply_to = event.reply_to_msg_id if is_same_chat_reply else None
+
         media_message = event.message if _has_inline_image(event.message) else None
-        if media_message is None and event.is_reply:
-            replied_message = await event.get_reply_message()
-            if replied_message and _has_inline_image(replied_message):
-                media_message = replied_message
+        if media_message is None and replied_message and _has_inline_image(replied_message):
+            media_message = replied_message
 
         try:
             await publish_through_helper(
@@ -3470,7 +3498,7 @@ async def register_handlers():
             text = " ".join(tokens[:-2])
         elif len(tokens) == 2 and event.is_reply:
             count_str, interval_str = tokens
-            source = await event.get_reply_message()
+            source = await get_cross_reply(event)
             if not source:
                 return await answer_and_delete(event, "⚠️ Не удалось получить исходное сообщение.")
             text = source.raw_text
@@ -3689,7 +3717,7 @@ async def register_handlers():
                 "⚠️ Ответьте <b>reply</b> на сообщение с примером "
                 "курса и напишите <code>.tcset</code>."
             )
-        source = await event.get_reply_message()
+        source = await get_cross_reply(event)
         if not source or not source.raw_text:
             return await answer_and_delete(
                 event, "⚠️ В сообщении нет текста."
@@ -3699,7 +3727,7 @@ async def register_handlers():
             return await answer_and_delete(
                 event, "⚠️ Не удалось распознать курсы в сообщении."
             )
-        config["tc_template_chat"] = event.chat_id
+        config["tc_template_chat"] = source.chat_id
         config["tc_template_message"] = source.id
         save_config()
         msg = await event.edit(
@@ -3800,7 +3828,7 @@ async def register_handlers():
         all_mode = bool(event.pattern_match.group(1))
         expr = (event.pattern_match.group(2) or "").strip()
         if not expr and event.is_reply:
-            replied = await event.get_reply_message()
+            replied = await get_cross_reply(event)
             expr = (replied.raw_text or "").strip() if replied else ""
             if expr.lower().startswith(".calc"):
                 expr = expr[5:].strip()
