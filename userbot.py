@@ -195,6 +195,7 @@ bo_timer_watch_active = False
 bo_timer_records = {}
 bo_timer_selection = None
 ask_mineevo_lock = asyncio.Lock()
+mineevo_bot_id = 5522271758
 promo_lock = asyncio.Lock()
 # MineEVO rejects callback presses made too close together.  This limiter
 # is shared by MineEVO automation and .evo so every button press is separated
@@ -765,17 +766,27 @@ async def helper_inline_chosen(request):
 
 async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
                       on_waiting=None):
-    """Send a MineEVO request and wait for its actual result.
-
-    If MineEVO first replies with "Ожидайте...", an optional callback can
-    publish that interim message while this function keeps polling for the
-    final response or an edit of the same message.
-    """
+    """Send a MineEVO request and wait for its actual result (with or without reply)."""
+    global mineevo_bot_id
     if not text:
         return None
     target_chat = config["mine_work_chat"] if chat_id is None else chat_id
     if target_chat is None:
         raise RuntimeError(".work не настроен")
+
+    if mineevo_bot_id is None:
+        try:
+            mine_ent = await client.get_entity(THX_BOT)
+            mineevo_bot_id = getattr(mine_ent, "id", None)
+        except Exception:
+            pass
+
+    def is_from_mineevo(message):
+        if getattr(message, "out", False):
+            return False
+        if mineevo_bot_id is not None:
+            return getattr(message, "sender_id", None) == mineevo_bot_id
+        return True
 
     def is_waiting(message):
         value = (getattr(message, "raw_text", None) or "").strip().lower()
@@ -797,7 +808,7 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
         while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.2)
             try:
-                messages = await client.get_messages(target_chat, limit=100)
+                messages = await client.get_messages(target_chat, limit=50)
             except Exception as exc:
                 logger.warning(
                     "[MINE] не удалось прочитать историю чата: %s",
@@ -816,7 +827,7 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
 
                 later = sorted(
                     (msg for msg in messages
-                     if msg.id > waiting_message_id and not msg.out
+                     if msg.id > waiting_message_id and is_from_mineevo(msg)
                      and not is_waiting(msg)),
                     key=lambda msg: msg.id,
                 )
@@ -824,19 +835,17 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
                     return later[0]
 
             incoming = sorted(
-                (msg for msg in messages if msg.id > sent.id and not msg.out),
+                (msg for msg in messages if msg.id > sent.id and is_from_mineevo(msg)),
                 key=lambda msg: msg.id,
             )
             if not incoming:
                 continue
 
-            reply_candidates = []
-            for msg in incoming:
-                reply = getattr(msg, "reply_to", None)
-                if getattr(reply, "reply_to_msg_id", None) == sent.id:
-                    reply_candidates.append(msg)
-            candidates = reply_candidates or incoming
-            candidate = candidates[0]
+            reply_candidates = [
+                msg for msg in incoming
+                if getattr(getattr(msg, "reply_to", None), "reply_to_msg_id", None) == sent.id
+            ]
+            candidate = (reply_candidates or incoming)[0]
 
             if is_waiting(candidate):
                 if waiting_message_id is None:
@@ -852,34 +861,27 @@ async def ask_mineevo(text, timeout=30.0, internal=False, chat_id=None,
 
             if reply_candidates:
                 logger.info(
-                    "[MINE] найден reply на запрос (message_id=%s)", candidate.id
+                    "[MINE] найден reply от MineEVO (message_id=%s)", candidate.id
                 )
                 return candidate
 
             if first_incoming is None:
                 first_incoming = candidate
                 first_seen_at = asyncio.get_running_loop().time()
+            if asyncio.get_running_loop().time() - first_seen_at >= 0.4:
                 logger.info(
-                    "[MINE] найдено обычное входящее сообщение после запроса "
-                    "(message_id=%s); проверяю возможный reply",
-                    first_incoming.id
-                )
-            if asyncio.get_running_loop().time() - first_seen_at >= 0.6:
-                logger.info(
-                    "[MINE] используем ближайшее входящее сообщение "
-                    "без reply (message_id=%s)", first_incoming.id
+                    "[MINE] используем ответ MineEVO без reply (message_id=%s)", first_incoming.id
                 )
                 return first_incoming
 
     raise TimeoutError(
-        f"В чате MineEVO ({target_chat}) не найдено новое входящее сообщение "
-        f"за {timeout:g} с после отправки запроса. "
-        "Проверьте .work и убедитесь, что MineEVO отвечает в этом чате."
+        f"В чате MineEVO ({target_chat}) не найдено ответное сообщение от бота "
+        f"за {timeout:g} с после отправки запроса."
     )
 
 
 def parse_promo_codes(text):
-    """Достаёт промокоды из ответа MineEVO, игнорируя слово [Промокод] в шапке."""
+    """Достаёт промокоды из ответа MineEVO в оригинальном регистре."""
     if not text:
         return set()
 
@@ -906,27 +908,30 @@ def parse_promo_codes(text):
                 for token in part.split():
                     token = token.strip("()[]{}<>\"'`.,;:—–")
                     if code_rx.fullmatch(token) and token.upper() not in ignored:
-                        codes.add(token.upper())
+                        codes.add(token)
                         found_on_line = True
             if not found_on_line and re.search(r"[А-Яа-яЁё]", line):
                 break
 
     return codes
 
+
 def promo_is_activated(text, code):
-    """Считает код активированным только по явному подтверждению MineEVO."""
+    """Считает код обработанным при успешной активации или если он уже был использован."""
     if not text or not code:
         return False
     normalized = re.sub(r"\s+", " ", str(text)).strip().casefold()
-    escaped = re.escape(str(code).strip())
+    if "промокод уже был использован" in normalized:
+        return True
+    escaped = re.escape(str(code).strip().casefold())
     return re.search(
-        rf"🎉\s*промокод\s+{escaped}\s+активирован(?:[.!…]*)?(?:\s|$)",
-        normalized, re.IGNORECASE,
+        rf"промокод\s+{escaped}\s+активирован",
+        normalized,
     ) is not None
 
 
 async def promo_send_and_wait(code, timeout=15.0):
-    """Отправляет «промо CODE» обычным текстом и ждёт ответ MineEVO."""
+    """Отправляет «промо CODE» в оригинальном регистре и ждёт ответ (с reply или без)."""
     text = f"промо {code}"
     response = await ask_mineevo(text, timeout=timeout)
     logger.info(
@@ -937,7 +942,7 @@ async def promo_send_and_wait(code, timeout=15.0):
 
 
 async def promo_activate_code(code, attempts=1):
-    """Отправляет промо-код обычным текстом и ждёт ответ MineEVO."""
+    """Отправляет промо-код и проверяет ответ MineEVO."""
     async with promo_lock:
         for attempt in range(1, attempts + 1):
             if config["mine_work_chat"] is None:
@@ -963,14 +968,14 @@ async def promo_activate_code(code, attempts=1):
 
 
 async def promo_activate_from_source(code):
-    """Активирует код из исходного чата, если его ещё нет в promo_seen."""
+    """Активирует код из исходного чата в оригинальном регистре, если его нет в promo_seen."""
     global promo_last_report
-    code = (code or "").strip().upper()
+    code = (code or "").strip()
     if not code or config["mine_work_chat"] is None:
         return
 
     seen = get_promo_seen()
-    if code in seen:
+    if code.upper() in seen:
         promo_last_report = f"Источник: код {code} пропущен (уже в promo_seen)"
         logger.info("[PROMO] код %r уже есть в promo_seen", code)
         return
@@ -979,9 +984,9 @@ async def promo_activate_from_source(code):
     ok, reply_text = await promo_activate_code(code)
     promo_last_report = f"Источник: попытка {code} -> {reply_text[:80] or 'нет ответа'}"
     if ok:
-        seen.add(code)
+        seen.add(code.upper())
         set_promo_seen(seen)
-        logger.info("[PROMO] код %r успешно активирован из исходного чата", code)
+        logger.info("[PROMO] код %r добавлен в promo_seen", code)
 
 async def daily_work_loop():
     """Ежедневно отправляет бонусы в личку MineEVO в 08:10 МСК."""
@@ -1049,7 +1054,7 @@ async def promo_loop():
                     response_text = response.raw_text or response.text or ""
                     codes = parse_promo_codes(response_text)
                     seen = get_promo_seen()
-                    new_codes = sorted(codes - seen)
+                    new_codes = sorted(c for c in codes if c.upper() not in seen)
                     promo_last_report = (
                         f"Список: найдено {sorted(codes) or 'пусто'}, "
                         f"к активации {new_codes or 'нет'}"
@@ -1065,7 +1070,7 @@ async def promo_loop():
                         ok, promo_text = await promo_activate_code(code)
                         promo_last_report = f"Попытка {code} -> {promo_text[:80] or 'нет ответа'}"
                         if ok:
-                            seen.add(code)
+                            seen.add(code.upper())
                             set_promo_seen(seen)
                             logger.info(
                                 "[PROMO] код %r успешно активирован и добавлен в promo_seen",
@@ -4009,6 +4014,12 @@ async def initialize():
     client.parse_mode = "html"
     await register_handlers()
     await client.start()
+    global mineevo_bot_id
+    try:
+        mine_ent = await client.get_entity(THX_BOT)
+        mineevo_bot_id = getattr(mine_ent, "id", None)
+    except Exception:
+        logger.warning("Не удалось заранее получить ID %s", THX_BOT)
     logger.info("Юзербот запущен")
     promo_task = asyncio.create_task(promo_loop())
     daily_task = asyncio.create_task(daily_work_loop())
