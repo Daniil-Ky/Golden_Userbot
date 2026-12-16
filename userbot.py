@@ -18,6 +18,7 @@ import ast
 import math
 import time
 import random
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from functools import lru_cache
@@ -111,6 +112,8 @@ config = {
     "promo_seen": "EVO,437,EVO2,DEV2",
     "notification_group": None,
     "notification_mode": "chat",
+    "boattack_mode": "normal",
+    "boattack_state": "{}",
 }
 
 
@@ -148,7 +151,6 @@ def save_config():
 
 
 load_config()
-
 # Shared source chat for Thx and promo announcements.
 if config.get("promo_source_chat") is None:
     config["promo_source_chat"] = -1001565066632
@@ -194,6 +196,20 @@ bo_stop_event = None
 bo_timer_watch_active = False
 bo_timer_records = {}
 bo_timer_selection = None
+boattack_task = None
+boattack_phase = None
+boattack_scan_results = []
+boattack_queue = []
+boattack_selection_chat = None
+boattack_state = {}
+try:
+    _boattack_loaded = json.loads(config.get("boattack_state") or "{}")
+    if isinstance(_boattack_loaded, dict):
+        boattack_state = _boattack_loaded
+        boattack_scan_results = list(_boattack_loaded.get("scan", []))
+        boattack_queue = list(_boattack_loaded.get("queue", []))
+except (TypeError, ValueError):
+    logger.warning("Не удалось загрузить сохранённую очередь .boattack")
 ask_mineevo_lock = asyncio.Lock()
 mineevo_bot_id = 5522271758
 MINE_MESSAGE_INTERVAL = 60.0
@@ -1635,50 +1651,93 @@ def make_tc_output(template_text, target_names, quantity=1.0):
     )
 
 
-CALC_ALLOWED = re.compile(r"^[0-9A-Za-z_+\-*/().,%\s×÷•⋅√∛^!πeE°−–—⌈⌉⌊⌋⁰¹²³⁴⁵⁶⁷⁸⁹]+$")
+CALC_ALLOWED = re.compile(r"^[0-9A-Za-z_+\-*/().,%|=<>≤≥;:\s×÷•⋅√∛^!πeE°−–—⌈⌉⌊⌋⁰¹²³⁴⁵⁶⁷⁸⁹]+$")
 
 _CALC_TRANSFORMATIONS = standard_transformations + (
     implicit_multiplication_application, convert_xor,
     function_exponentiation, rationalize,
 )
 _CALC_FUNCTIONS = {
-    "sqrt": sp.sqrt, "root": sp.root, "real_root": sp.real_root, "sign": sp.sign, "sin": sp.sin, "cos": sp.cos,
-    "tan": sp.tan, "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
-    "sinh": sp.sinh, "cosh": sp.cosh, "tanh": sp.tanh,
+    "sqrt": sp.sqrt, "root": sp.root, "real_root": sp.real_root, "sign": sp.sign,
+    "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "tg": sp.tan,
+    "cot": sp.cot, "ctg": sp.cot,
+    "asin": sp.asin, "arcsin": sp.asin, "acos": sp.acos, "arccos": sp.acos,
+    "atan": sp.atan, "arctg": sp.atan, "arctan": sp.atan,
+    "acot": sp.acot, "arcctg": sp.acot,
+    "sinh": sp.sinh, "cosh": sp.cosh, "tanh": sp.tanh, "th": sp.tanh,
     "asinh": sp.asinh, "acosh": sp.acosh, "atanh": sp.atanh,
-    "log": sp.log, "ln": sp.log, "exp": sp.exp, "abs": sp.Abs,
+    "log": sp.log, "ln": sp.log, "lg": lambda x: sp.log(x, 10),
+    "exp": sp.exp, "abs": sp.Abs,
     "floor": sp.floor, "ceil": sp.ceiling, "factorial": sp.factorial,
-    "min": sp.Min, "max": sp.Max,
+    "min": sp.Min, "max": sp.Max, "gcd": sp.gcd, "lcm": sp.lcm,
+    "C": sp.binomial, "A": lambda n, k: sp.factorial(n) / sp.factorial(n - k),
+    "P": sp.factorial,
+    "ap": lambda a1, d, n: a1 + (n - 1) * d,
+    "apsum": lambda a1, d, n: (2 * a1 + (n - 1) * d) * n / 2,
+    "gp": lambda b1, q, n: b1 * (q ** (n - 1)),
+    "gpsum": lambda b1, q, n: b1 * (q ** n - 1) / (q - 1),
+    "simplify": sp.simplify, "expand": sp.expand, "factor": sp.factor,
 }
-_CALC_LOCALS = {**_CALC_FUNCTIONS, "pi": sp.pi, "π": sp.pi, "E": sp.E, "e": sp.E}
+_CALC_LOCALS = {**_CALC_FUNCTIONS, "pi": sp.pi, "π": sp.pi, "E": sp.E, "e": sp.E, "oo": sp.oo}
 _CALC_GLOBALS = {
     "Integer": sp.Integer, "Float": sp.Float, "Rational": sp.Rational,
     "Symbol": sp.Symbol, "Add": sp.Add, "Mul": sp.Mul, "Pow": sp.Pow,
     "factorial": sp.factorial, "real_root": sp.real_root, "Tuple": sp.Tuple,
+    "Abs": sp.Abs, "binomial": sp.binomial,
 }
 
 _SUPERSCRIPTS = str.maketrans({"⁰":"**0", "¹":"**1", "²":"**2", "³":"**3", "⁴":"**4", "⁵":"**5", "⁶":"**6", "⁷":"**7", "⁸":"**8", "⁹":"**9"})
 
+def _extract_math_items(raw):
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if ";" in text and text.count("=") >= 2:
+        parts = [p.strip() for p in text.split(";") if p.strip()]
+        if len(parts) >= 2 and all("=" in p for p in parts):
+            return ["; ".join(parts)]
+    items = []
+    math_token_rx = re.compile(
+        r"(?:(?:\b(?:" + "|".join(_CALC_FUNCTIONS.keys()) + r")\b)|"
+        r"[0-9A-Za-z_+\-*/().,%|=<>≤≥×÷•⋅√∛^!π°−–—⌈⌉⌊⌋⁰¹²³⁴⁵⁶⁷⁸⁹])"
+        r"[0-9A-Za-z_+\-*/().,%|=<>≤≥\s×÷•⋅√∛^!π°−–—⌈⌉⌊⌋⁰¹²³⁴⁵⁶⁷⁸⁹]*"
+    )
+    for chunk in text.splitlines():
+        for m in math_token_rx.finditer(chunk):
+            candidate = m.group(0).strip(" .,:-–—!?")
+            if not candidate:
+                continue
+            candidate = re.sub(r"^\d+[.)]\s+(?=[0-9A-Za-z√∛(|])", "", candidate).strip()
+            has_operand = bool(re.search(r"[0-9A-Za-zπ]", candidate))
+            has_op = bool(
+                re.search(r"[+\-*/=<>≤≥^×÷•⋅√∛!|⁰¹²³⁴⁵⁶⁷⁸⁹]", candidate)
+                or re.search(r"\b(?:" + "|".join(_CALC_FUNCTIONS.keys()) + r")\s*\(", candidate)
+            )
+            if has_operand and has_op:
+                items.append(candidate)
+    return items
 
 def _normalize_calc_input(expr):
     expr = (expr or "").strip()
-    if not expr or len(expr) > 500 or not CALC_ALLOWED.fullmatch(expr):
+    if not expr or len(expr) > 800 or not CALC_ALLOWED.fullmatch(expr):
         raise ValueError("Недопустимое выражение или слишком длинная запись")
     expr = expr.translate(_SUPERSCRIPTS)
     expr = expr.replace("−", "-").replace("–", "-").replace("—", "-")
     expr = expr.replace("×", "*").replace("⋅", "*").replace("•", "*").replace("÷", "/")
-    expr = expr.replace("π", "pi").replace("°", "")
-    # Scientific notation commonly generated by AI/calculators: 6.67×10^-11.
+    expr = expr.replace("π", "pi")
+    expr = re.sub(r"\|([^|]+)\|", r"Abs(\1)", expr)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*°", r"((\1)*pi/180)", expr)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*([+-])\s*(\d+(?:\.\d+)?)\s*%", r"(\1 \2 (\1 * \3 / 100))", expr)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*\*\s*10\s*\*\*\s*([+\-]?\d+)", r"(\1*10**(\2))", expr)
-    # Cube roots and square roots with parenthesized or single-token arguments.
-    expr = re.sub(r"∛\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"sign((\1))*abs((\1))**(1/3)", expr)
-    expr = re.sub(r"∛\s*([A-Za-z0-9.]+)", r"sign((\1))*abs((\1))**(1/3)", expr)
+    expr = re.sub(r"√\s*\^\s*(\d+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"real_root((\2), \1)", expr)
+    expr = re.sub(r"√\s*\^\s*(\d+)\s*([A-Za-z0-9.]+)", r"real_root((\2), \1)", expr)
+    expr = re.sub(r"∛\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"real_root((\1), 3)", expr)
+    expr = re.sub(r"∛\s*([A-Za-z0-9.]+)", r"real_root((\1), 3)", expr)
     expr = re.sub(r"√\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", r"sqrt((\1))", expr)
     expr = re.sub(r"√\s*([A-Za-z0-9.]+)", r"sqrt(\1)", expr)
-    # Treat common Unicode/ASCII variants and implicit powers consistently.
     expr = expr.replace("^", "**")
     return expr
-
 
 def _parse_calc_side(expr, symbols):
     normalized = _normalize_calc_input(expr)
@@ -1691,16 +1750,17 @@ def _parse_calc_side(expr, symbols):
         transformations=_CALC_TRANSFORMATIONS, evaluate=True,
     )
 
-
 def _calc_format(value, digits=12):
     try:
+        if isinstance(value, sp.Basic) and value.free_symbols:
+            return str(sp.simplify(value)).replace("**", "^")
         value = sp.N(value, digits)
         if value.is_real is False:
             return str(value)
         as_float = float(value)
         if not math.isfinite(as_float):
             return str(value)
-        if abs(as_float) < 1e-7:
+        if abs(as_float) < 1e-7 and as_float != 0:
             try:
                 decimal_value = Decimal(str(value))
                 rendered = format(decimal_value, "f")
@@ -1711,10 +1771,17 @@ def _calc_format(value, digits=12):
                 return f"{as_float:.8g}"
         if abs(as_float) >= 1e10:
             return f"{as_float:.8g}"
-        return f"{as_float:.10g}"
+        formatted = f"{as_float:.10g}"
+        if not as_float.is_integer():
+            try:
+                rat = sp.nsimplify(value, tolerance=1e-9, rational=True)
+                if isinstance(rat, sp.Rational) and rat.q != 1 and rat.q <= 1000:
+                    return f"{formatted} ({rat.p}/{rat.q})"
+            except Exception:
+                pass
+        return formatted
     except Exception:
         return str(value)
-
 
 def _numeric_roots(expr, variable, lower=-1000, upper=1000, step=0.25):
     """Find real roots numerically for equations without a closed form."""
@@ -1768,10 +1835,70 @@ def _numeric_roots(expr, variable, lower=-1000, upper=1000, step=0.25):
             unique.append(root)
     return unique
 
+@lru_cache(maxsize=256)
+def solve_inequality(ineq_text, show_steps=False):
+    normalized_op = ineq_text.replace("≤", "<=").replace("≥", ">=")
+    m = re.search(r"(<=|>=|<|>)", normalized_op)
+    if not m:
+        raise ValueError("Знак неравенства не найден")
+    op = m.group(1)
+    left_text, right_text = normalized_op.split(op, 1)
+    left_text, right_text = left_text.strip(), right_text.strip()
+    if not left_text or not right_text:
+        raise ValueError("Не хватает левой или правой части неравенства")
+    reserved = set(_CALC_FUNCTIONS) | {"pi", "π", "e", "E", "oo"}
+    cleaned_names = re.sub(r"\b(?:" + "|".join(reserved) + r")\b", "", left_text + " " + right_text)
+    vars_found = sorted(set(re.findall(r"[A-Za-z_]+", cleaned_names)))
+    if len(vars_found) != 1:
+        raise ValueError("Неравенство должно содержать ровно одну неизвестную")
+    var = sp.Symbol(vars_found[0], real=True)
+    lhs = _parse_calc_side(left_text, {vars_found[0]: var})
+    rhs = _parse_calc_side(right_text, {vars_found[0]: var})
+    rel_map = {"<": sp.StrictLessThan, "<=": sp.LessThan, ">": sp.StrictGreaterThan, ">=": sp.GreaterThan}
+    sol_set = sp.solve_univariate_inequality(rel_map[op](lhs, rhs), var, relational=False)
+    steps = [
+        f"1. Переносим всё в левую часть: {sp.sstr(sp.simplify(lhs - rhs))} {op} 0.",
+        "2. Метод интервалов: определяем нули и знаки на промежутках.",
+    ]
+    if sol_set == sp.S.EmptySet:
+        return "Решений нет (∅).", steps
+    if sol_set == sp.S.Reals:
+        return f"Решение: {var} ∈ (-∞; +∞) (любое число).", steps
+    pretty = str(sol_set).replace("Union", "∪").replace("Interval.open", "").replace("Interval.Lopen", "(").replace("Interval.Ropen", ")").replace("Interval", "").replace("oo", "∞")
+    return f"Решение: {var} ∈ {pretty}", steps
+
+def _solve_system_eq(equation):
+    eqs = [e.strip() for e in equation.split(";") if e.strip()]
+    reserved = set(_CALC_FUNCTIONS) | {"pi", "π", "e", "E", "oo"}
+    all_vars = set()
+    for eq in eqs:
+        if eq.count("=") != 1:
+            raise ValueError("Каждое уравнение в системе должно содержать один знак =")
+        cleaned_names = re.sub(r"\b(?:" + "|".join(reserved) + r")\b", "", eq)
+        all_vars.update(re.findall(r"[A-Za-z_]+", cleaned_names))
+    vars_sorted = sorted(all_vars)
+    if not vars_sorted:
+        raise ValueError("В системе не найдены переменные")
+    sym_map = {name: sp.Symbol(name, real=True) for name in vars_sorted}
+    sym_list = [sym_map[name] for name in vars_sorted]
+    diffs = []
+    steps = [f"1. Система из {len(eqs)} уравнений ({', '.join(vars_sorted)}):"]
+    for idx, eq in enumerate(eqs, 1):
+        lt, rt = eq.split("=", 1)
+        diff = sp.expand(_parse_calc_side(lt, sym_map) - _parse_calc_side(rt, sym_map))
+        diffs.append(diff)
+        steps.append(f"   {idx}) {sp.sstr(diff)} = 0")
+    sols = sp.solve(diffs, sym_list, dict=True)
+    if not sols:
+        return "Система не имеет действительных решений.", steps + ["2. Решений нет."]
+    out_lines = ["; ".join(f"{s} = {_calc_format(sol[s])}" for s in sym_list if s in sol) for sol in sols[:5]]
+    return "Решение системы:\n" + "\n".join(out_lines), steps + ["2. Найдены общие решения."]
 
 @lru_cache(maxsize=256)
 def solve_equation(equation, show_steps=False):
     """Parse and solve a one-variable equation, returning a Russian result."""
+    if ";" in equation and equation.count("=") >= 2:
+        return _solve_system_eq(equation)
     if equation.count("=") != 1:
         raise ValueError("Для уравнения нужен ровно один знак =")
     left_text, right_text = equation.split("=", 1)
@@ -1962,6 +2089,8 @@ def calculate_expression_steps(expr):
 def calculate_expression(expr):
     """Evaluate a numeric expression or solve an equation if '=' is present."""
     expr = (expr or "").strip()
+    if any(op in expr for op in ("<=", ">=", "≤", "≥", "<", ">")):
+        return solve_inequality(expr, show_steps=False)
     if "=" in expr:
         return solve_equation(expr, show_steps=False)
     normalized = _normalize_calc_input(expr)
@@ -1969,7 +2098,7 @@ def calculate_expression(expr):
     parsed = parse_expr(normalized, local_dict=local_dict, global_dict=_CALC_GLOBALS,
                         transformations=_CALC_TRANSFORMATIONS, evaluate=True)
     if parsed.free_symbols:
-        raise ValueError("Обнаружена неизвестная переменная. Для уравнения укажите знак =")
+        return sp.simplify(parsed)
     result = sp.N(parsed, 16)
     if result.is_real is False:
         return result
@@ -2017,7 +2146,7 @@ BO_WAIT_TIMEOUT = 10
 BO_STATE_TIMEOUT = 5
 
 BO_TIME_RE = re.compile(
-    r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>h|hr|hrs|hour|hours|ч|час|часа|часов|min|mins|minute|minutes|мин|минута|минуты|минут|sec|secs|second|seconds|с|сек|секунда|секунды|секунд)",
+    r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>h|hr|hrs|hour|hours|ч|час|часа|часов|min|mins|minute|minutes|мин|минута|минуты|минут|м|sec|secs|second|seconds|с|сек|секунда|секунды|секунд)",
     re.IGNORECASE,
 )
 BO_CLOCK_RE = re.compile(r"(?<!\d)(?P<h>\d{1,3}):(?P<m>\d{1,2})(?::(?P<s>\d{1,2}))?(?!\d)")
@@ -2066,7 +2195,7 @@ def bo_parse_wait_time(text):
         "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
         "ч": 3600, "час": 3600, "часа": 3600, "часов": 3600,
         "min": 60, "mins": 60, "minute": 60, "minutes": 60,
-        "мин": 60, "минута": 60, "минуты": 60, "минут": 60,
+        "мин": 60, "минута": 60, "минуты": 60, "минут": 60, "м": 60,
         "sec": 1, "secs": 1, "second": 1, "seconds": 1,
         "с": 1, "сек": 1, "секунда": 1, "секунды": 1, "секунд": 1,
     }
@@ -2089,9 +2218,7 @@ def bo_extract_wait_seconds(*texts):
 
 def bo_is_rate_limit_alert(text):
     text = (text or "").lower()
-    return (
-        "Не так быстро!" in text
-    )
+    return "не так быстро!" in text
 
 
 def bo_is_battle(text):
@@ -2306,6 +2433,259 @@ async def bo_wait_seconds(seconds):
         await asyncio.wait_for(bo_stop_event.wait(), timeout=seconds)
     except asyncio.TimeoutError:
         pass
+
+
+def boattack_save_state():
+    """Сохраняет очередь и результаты последнего сканирования в конфиг."""
+    global boattack_state
+    boattack_state = {
+        "scan": boattack_scan_results,
+        "queue": boattack_queue,
+        "mode": config.get("boattack_mode", "normal"),
+        "phase": boattack_phase,
+        "current_boss": boattack_state.get("current_boss"),
+        "current_started_at": boattack_state.get("current_started_at"),
+    }
+    config["boattack_state"] = json.dumps(boattack_state, ensure_ascii=False, separators=(",", ":"))
+    save_config()
+
+
+def boattack_boss_from_label(label):
+    label = (label or "").strip()
+    normalized = label.replace("️", "")
+    for emoji, name in BOSS_EMOJI_NAMES.items():
+        if emoji.replace("️", "") in normalized:
+            return emoji, name
+    lowered = label.casefold()
+    for name, emoji in BOSS_NAME_TO_EMOJI.items():
+        if name.casefold() in lowered:
+            return emoji, name
+    return None, None
+
+
+def boattack_format_time(seconds):
+    seconds = max(0, int(seconds))
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours}ч")
+    if minutes:
+        parts.append(f"{minutes}м")
+    parts.append(f"{secs}с")
+    return " ".join(parts)
+
+
+async def boattack_get_menu(private_chat):
+    """Сначала ищет уже открытое меню, чтобы не отправлять лишний запрос «бо»."""
+    messages = await client.get_messages(private_chat, limit=30)
+    for message in messages:
+        if (bo_is_boss_menu(message.raw_text or "")
+                and any(boattack_boss_from_label(button.text)[0]
+                        for row in (message.buttons or []) for button in row)):
+            return message
+    return await bo_get_menu_retry(chat_id=private_chat)
+
+
+async def boattack_scan_normal():
+    """Собирает cooldown только нажатием кнопок боссов; бой не атакует."""
+    private_chat = await bo_get_private_chat()
+    menu = await boattack_get_menu(private_chat)
+    initial_buttons = []
+    for row, col, button in bo_callback_buttons(menu):
+        emoji, name = boattack_boss_from_label(button.text)
+        if emoji and name:
+            initial_buttons.append({"label": button.text, "emoji": emoji, "name": name})
+
+    if not initial_buttons:
+        raise RuntimeError("В меню MineEVO не найдены кнопки боссов с распознаваемыми значками.")
+
+    results = []
+    for boss in initial_buttons:
+        if bo_stop_event.is_set():
+            raise asyncio.CancelledError
+        menu = await bo_get_fresh_message(private_chat, menu.id)
+        if not menu or not menu.buttons:
+            menu = await bo_get_menu_retry(chat_id=private_chat)
+        match = None
+        for row, col, button in bo_callback_buttons(menu):
+            if (button.text or "").strip() == boss["label"]:
+                match = (row, col)
+                break
+        if not match:
+            logger.warning("[BOATTACK] Кнопка %r больше не найдена при сканировании", boss["label"])
+            continue
+
+        before_text = menu.raw_text or ""
+        before_buttons = repr(menu.buttons)
+        _, alert_text = await bo_click(menu, match[0], match[1])
+        if bo_is_rate_limit_alert(alert_text):
+            await bo_wait_seconds(bo_extract_wait_seconds(alert_text) or MINE_BUTTON_INTERVAL)
+            menu = await bo_get_fresh_message(private_chat, menu.id) or menu
+            _, alert_text = await bo_click(menu, match[0], match[1])
+
+        wait_seconds = bo_extract_wait_seconds(alert_text)
+        changed = await bo_wait_after_action(
+            private_chat, menu.id, before_text, before_buttons,
+            lambda m: bo_is_battle(m.raw_text or "")
+            or bo_find_button_contains(m, "атаковать") is not None,
+            timeout=1.5,
+        )
+        if changed:
+            # Готовый босс открыл бой. Сканирование не атакует его: возвращаемся
+            # в список боссов и записываем нулевой таймер.
+            back = bo_find_button_contains(changed, "назад") or bo_find_button_contains(changed, "к боссам")
+            if back:
+                await bo_click(changed, back[0], back[1])
+                await asyncio.sleep(0.5)
+            else:
+                raise RuntimeError(
+                    f"Кнопка {boss['label']} открыла бой, но кнопка возврата не найдена. "
+                    "Сканирование остановлено без атаки."
+                )
+            menu = await boattack_get_menu(private_chat)
+            wait_seconds = 0
+        elif wait_seconds is None:
+            logger.warning("[BOATTACK] Не удалось получить таймер для %s: %r", boss["name"], alert_text)
+            continue
+
+        results.append({
+            "label": boss["label"], "emoji": boss["emoji"],
+            "name": boss["name"], "seconds": max(0, int(wait_seconds)),
+        })
+        logger.info("[BOATTACK] Таймер %s: %s", boss["name"], wait_seconds)
+
+    if not results:
+        raise RuntimeError("MineEVO не вернул распознаваемые таймеры боссов.")
+    return sorted(results, key=lambda item: item["seconds"])
+
+
+async def boattack_scan_premium():
+    """Читает уже сформированный MineEVO список таймеров привилегированного режима."""
+    private_chat = await bo_get_private_chat()
+    messages = await client.get_messages(private_chat, limit=40)
+    source = next((m for m in messages if "список таймеров боссов" in (m.raw_text or "").lower()), None)
+    if not source:
+        raise RuntimeError(
+            "Не найдено сообщение «Список таймеров боссов». Сначала открой привилегированный "
+            "список в MineEVO, затем повтори <code>.boattack</code>."
+        )
+    refresh = bo_find_button_contains(source, "обнов")
+    if refresh:
+        before_text = source.raw_text or ""
+        before_buttons = repr(source.buttons)
+        await bo_click(source, refresh[0], refresh[1])
+        updated = await bo_wait_after_action(
+            private_chat, source.id, before_text, before_buttons,
+            lambda m: "список таймеров боссов" in (m.raw_text or "").lower(),
+            timeout=5.0,
+        )
+        if updated:
+            source = updated
+        else:
+            source = await bo_get_fresh_message(private_chat, source.id) or source
+    results = []
+    for line in (source.raw_text or "").splitlines():
+        emoji, name = boattack_boss_from_label(line)
+        seconds = bo_parse_wait_time(line)
+        if emoji and name and seconds is not None:
+            results.append({
+                "label": emoji, "emoji": emoji, "name": name,
+                "seconds": max(0, int(seconds)),
+            })
+    if not results:
+        raise RuntimeError("Не удалось разобрать строки привилегированного списка таймеров.")
+    # При дубликатах сохраняем последнюю запись конкретного босса.
+    unique = {item["emoji"]: item for item in results}
+    return sorted(unique.values(), key=lambda item: item["seconds"])
+
+
+async def boattack_find_menu_button(menu, boss):
+    wanted_label = (boss.get("label") or "").strip()
+    wanted_emoji = boss.get("emoji")
+    for row, col, button in bo_callback_buttons(menu):
+        label = (button.text or "").strip()
+        emoji, name = boattack_boss_from_label(label)
+        if label == wanted_label or (wanted_emoji and emoji == wanted_emoji):
+            return row, col, button
+    return None
+
+
+async def boattack_open_selected_boss(boss):
+    """Повторяет выбор только указанного пользователем босса до открытия боя."""
+    private_chat = await bo_get_private_chat()
+    while not bo_stop_event.is_set():
+        # После перезапуска продолжаем уже открытый бой, если его название совпадает.
+        recent = await client.get_messages(private_chat, limit=12)
+        started_at = boattack_state.get("current_started_at")
+        active = next((m for m in recent if not m.out and not bo_is_victory(m.raw_text or "")
+            and (started_at is None or m.date.timestamp() >= float(started_at) - 3)
+            and (bo_is_battle(m.raw_text or "")
+                 or bo_find_button_contains(m, "атаковать") is not None)), None)
+        if active and (boss.get("name", "").casefold() in (active.raw_text or "").casefold()
+                       or boss.get("emoji", "") in (active.raw_text or "")):
+            return active
+
+        menu = await boattack_get_menu(private_chat)
+        found = await boattack_find_menu_button(menu, boss)
+        if not found:
+            raise RuntimeError(f"В меню MineEVO не найдена выбранная кнопка {boss.get('label')!r}.")
+        before_text = menu.raw_text or ""
+        before_buttons = repr(menu.buttons)
+        _, alert_text = await bo_click(menu, found[0], found[1])
+        wait_seconds = bo_extract_wait_seconds(alert_text)
+
+        battle = await bo_wait_after_action(
+            private_chat, menu.id, before_text, before_buttons,
+            lambda m: bo_is_battle(m.raw_text or "")
+            or bo_find_button_contains(m, "атаковать") is not None,
+            timeout=2.0,
+        )
+        if battle:
+            return battle
+
+        if bo_is_rate_limit_alert(alert_text):
+            await bo_wait_seconds(bo_extract_wait_seconds(alert_text) or MINE_BUTTON_INTERVAL)
+            continue
+        if wait_seconds is not None:
+            # После ожидания снова нажимаем ту же выбранную кнопку и читаем
+            # новый alert: MineEVO может продлить cooldown даже после нуля.
+            await bo_wait_seconds(wait_seconds + 1)
+            continue
+
+        # Пустой alert не означает готовность. Проверяем состояние и повторяем
+        # только выбранную кнопку с небольшой паузой.
+        await asyncio.sleep(2)
+
+    raise asyncio.CancelledError
+
+
+async def boattack_execute_queue():
+    global boattack_queue, boattack_phase
+    while boattack_queue and not bo_stop_event.is_set():
+        boss = boattack_queue[0]
+        boattack_phase = "running"
+        boss_key = boss.get("emoji") or boss.get("name")
+        if boattack_state.get("current_boss") != boss_key:
+            boattack_state["current_boss"] = boss_key
+            boattack_state["current_started_at"] = time.time()
+        boattack_save_state()
+        logger.info("[BOATTACK] Начинаю выбранного пользователем босса: %s", boss.get("name"))
+        battle = await boattack_open_selected_boss(boss)
+        victory = await bo_fight(battle)
+        if bo_stop_event.is_set():
+            raise asyncio.CancelledError
+        await bo_reward_and_return(victory)
+        # Удаляем ровно один первый элемент: повторные номера в очереди допустимы.
+        boattack_queue.pop(0)
+        boattack_state["current_boss"] = None
+        boattack_state["current_started_at"] = None
+        boattack_save_state()
+    if not boattack_queue and not bo_stop_event.is_set():
+        boattack_phase = None
+        boattack_save_state()
+        await client.send_message(boattack_selection_chat or (await bo_get_private_chat()),
+                                  "✅ Очередь .boattack выполнена полностью.")
 
 
 async def bo_select_boss(menu_message):
@@ -2680,7 +3060,8 @@ async def bo_reward_and_return(victory):
     # «Вернуться к боссу». Нажимаем её один раз и завершаем действие.
     return_button = None
     for source in (reward_message, victory):
-        return_button = bo_find_button_contains(source, "вернуться к боссу")
+        return_button = (bo_find_button_contains(source, "вернуться к боссу")
+                         or bo_find_button_contains(source, "к боссам"))
         if return_button:
             break
 
@@ -2688,7 +3069,8 @@ async def bo_reward_and_return(victory):
         # Сообщение могло быть отредактировано после callback. Получаем
         # свежую версию сообщения и проверяем кнопку ещё раз.
         fresh = await bo_get_fresh_message(victory.chat_id, victory.id)
-        return_button = bo_find_button_contains(fresh, "вернуться к боссу") if fresh else None
+        return_button = (bo_find_button_contains(fresh, "вернуться к боссу")
+                          or bo_find_button_contains(fresh, "к боссам")) if fresh else None
 
     if not return_button:
         # Если MineEVO создал отдельное сообщение с кнопкой, ищем его среди
@@ -2696,7 +3078,8 @@ async def bo_reward_and_return(victory):
         # кнопки и не выбираем другого босса.
         recent = await client.get_messages(victory.chat_id, limit=10)
         for message in recent:
-            return_button = bo_find_button_contains(message, "вернуться к боссу")
+            return_button = (bo_find_button_contains(message, "вернуться к боссу")
+                             or bo_find_button_contains(message, "к боссам"))
             if return_button:
                 victory = message
                 break
@@ -2884,8 +3267,14 @@ async def register_handlers():
             "<b>MineEVO</b>\n"
             "<code>.work</code> | в рабочем чате | Сохранить текущий чат MineEVO.\n"
             "<code>.evo ТЕКСТ</code> | с текстом команды | Отправить команду MineEVO и получить ответ через Helper.\n"
-            "<code>.botimers</code> | без аргументов | Начать сбор таймеров боссов.\n"
-            "<code>.botimersstop</code> | без аргументов | Завершить сбор и показать таймеры.\n\n"
+            "<code>.boattack</code> | без аргументов | Собрать таймеры и показать нумерованный список боссов.\n"
+            "<code>1 2 3</code> | после списка | Добавить выбранных боссов в очередь; повторные номера разрешены.\n"
+            "<code>.boattack go</code> | после выбора | Запустить очередь в указанном порядке.\n"
+            "<code>.boattackmode normal/premium</code> | без аргументов | Выбрать способ получения таймеров.\n"
+            "<code>.boattackstop</code> | без аргументов | Остановить выполнение с сохранением очереди.\n"
+            "<code>.boattack resume</code> | после остановки/перезапуска | Продолжить сохранённую очередь.\n"
+            "<code>.boattack clear</code> | без аргументов | Очистить очередь.\n"
+            "<code>.botimers</code> / <code>.botimersstop</code> | старый режим | Ручной сбор таймеров.\n\n"
             "<b>Промокоды и Thx</b>\n"
             "<code>.promosource</code> | без аргументов | Назначить текущий чат источником промокодов и Thx.\n"
             "<code>.promostop</code> | без аргументов | Остановить обработку промокодов из источника.\n"
@@ -3047,6 +3436,137 @@ async def register_handlers():
         config["thx_enabled"] = False
         save_config()
         await answer_and_delete(event, "✅ Наблюдение за событиями Thx выключено.")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=r"^\.boattackmode(?:\s+(normal|premium))?$"))
+    async def boattackmode_handler(event):
+        mode = event.pattern_match.group(1)
+        if not mode:
+            current = config.get("boattack_mode", "normal")
+            return await answer_and_delete(
+                event,
+                f"Режим .boattack: <b>{current}</b>.\n"
+                "Переключение: <code>.boattackmode normal</code> или <code>.boattackmode premium</code>."
+            )
+        config["boattack_mode"] = mode
+        boattack_save_state()
+        await answer_and_delete(event, f"✅ Режим получения таймеров установлен: <b>{mode}</b>.")
+
+    @client.on(events.NewMessage(outgoing=True, pattern=r"^\.boattack(?:\s+(go|resume|clear))?$"))
+    async def boattack_handler(event):
+        global boattack_task, boattack_phase, boattack_selection_chat, bo_stop_event
+        action = event.pattern_match.group(1)
+        if action == "clear":
+            boattack_queue.clear()
+            boattack_phase = None
+            boattack_save_state()
+            return await answer_and_delete(event, "🧹 Очередь .boattack очищена.")
+        if action in ("go", "resume"):
+            if boattack_task and not boattack_task.done():
+                return await answer_and_delete(event, "⚠️ .boattack уже выполняется.")
+            if not boattack_queue:
+                return await answer_and_delete(event, "⚠️ Очередь пуста. Сначала отправь <code>.boattack</code>, затем номера боссов.")
+            boattack_selection_chat = event.chat_id
+            bo_stop_event = asyncio.Event()
+            boattack_phase = "running"
+            boattack_save_state()
+            await event.edit("⚔️ Запускаю очередь .boattack в указанном тобой порядке. Остановка: <code>.boattackstop</code>.")
+            async def runner():
+                try:
+                    await boattack_execute_queue()
+                except asyncio.CancelledError:
+                    logger.info("[BOATTACK] Выполнение остановлено; очередь сохранена.")
+                except Exception as exc:
+                    logger.exception("[BOATTACK] Ошибка выполнения очереди: %s", exc)
+                    try:
+                        await client.send_message(boattack_selection_chat or event.chat_id,
+                            f"⚠️ .boattack остановлен: <code>{str(exc)[:500]}</code>. Очередь сохранена.")
+                    except Exception:
+                        pass
+                finally:
+                    if boattack_phase == "running":
+                        boattack_phase = "selection" if boattack_queue else None
+                    boattack_save_state()
+            boattack_task = asyncio.create_task(runner())
+            return
+
+        if boattack_task and not boattack_task.done():
+            return await answer_and_delete(event, "⚠️ .boattack уже выполняется.")
+        bo_stop_event = asyncio.Event()
+        boattack_selection_chat = event.chat_id
+        boattack_phase = "scanning"
+        boattack_queue.clear()
+        boattack_scan_results.clear()
+        boattack_save_state()
+        await event.edit(
+            f"⏱ Сканирую таймеры MineEVO ({config.get('boattack_mode', 'normal')}). "
+            "В обычном режиме нажатия нужны только для чтения alert-таймеров; если откроется бой, я сразу вернусь в меню без атаки."
+        )
+        async def scan_runner():
+            global boattack_task, boattack_phase
+            try:
+                if config.get("boattack_mode", "normal") == "premium":
+                    found = await boattack_scan_premium()
+                else:
+                    found = await boattack_scan_normal()
+                boattack_scan_results[:] = found
+                boattack_phase = "selection"
+                boattack_save_state()
+                lines = ["⏱ <b>Таймеры боссов MineEVO</b>", ""]
+                for i, item in enumerate(found, 1):
+                    lines.append(f"<b>{i}.</b> {item['emoji']} {item['name']} — <code>{boattack_format_time(item['seconds'])}</code>")
+                lines.extend(["", "Отправляй номера в любом количестве сообщений — каждый номер добавляется в конец очереди.",
+                              "Повторы разрешены. Когда закончишь: <code>.boattack go</code>.",
+                              "Очередь можно очистить: <code>.boattack clear</code>."])
+                await client.send_message(event.chat_id, "\n".join(lines))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                boattack_phase = None
+                boattack_save_state()
+                await client.send_message(event.chat_id, f"⚠️ Не удалось собрать таймеры: <code>{str(exc)[:700]}</code>")
+            finally:
+                boattack_task = None
+        boattack_task = asyncio.create_task(scan_runner())
+
+    @client.on(events.NewMessage(outgoing=True, pattern=r"^\s*(\d+(?:[\s,]+\d+)*)\s*$"))
+    async def boattack_numbers_handler(event):
+        global boattack_queue
+        if boattack_phase != "selection" or event.chat_id != boattack_selection_chat:
+            return
+        raw_numbers = re.split(r"[\s,]+", event.pattern_match.group(1).strip())
+        added = []
+        for raw in raw_numbers:
+            number = int(raw)
+            if 1 <= number <= len(boattack_scan_results):
+                item = boattack_scan_results[number - 1]
+                boattack_queue.append(dict(item))
+                added.append(f"{number}. {item['name']}")
+        if not added:
+            return await answer_and_delete(event, "⚠️ Введи номера из показанного списка.")
+        boattack_save_state()
+        queue_lines = [f"{i}. {item['emoji']} {item['name']}" for i, item in enumerate(boattack_queue, 1)]
+        await answer_and_delete(
+            event,
+            "✅ Добавлено в очередь:\n" + "\n".join(added) +
+            "\n\n<b>Текущая очередь:</b>\n" + "\n".join(queue_lines) +
+            "\n\nЗапуск: <code>.boattack go</code>."
+        )
+
+    @client.on(events.NewMessage(outgoing=True, pattern=r"^\.boattackstop$"))
+    async def boattackstop_handler(event):
+        global boattack_task, boattack_phase
+        if bo_stop_event:
+            bo_stop_event.set()
+        if boattack_task and not boattack_task.done():
+            boattack_task.cancel()
+            try:
+                await boattack_task
+            except asyncio.CancelledError:
+                pass
+        boattack_task = None
+        boattack_phase = "selection" if boattack_queue else None
+        boattack_save_state()
+        await answer_and_delete(event, "⏹ .boattack остановлен. Оставшаяся очередь сохранена; продолжить: <code>.boattack resume</code>.")
 
     @client.on(events.NewMessage(outgoing=True, pattern=r"^\.botimers$"))
     async def botimers_handler(event):
@@ -3822,56 +4342,83 @@ async def register_handlers():
         return f"{int(hours)} ч {int(minutes)} мин {sec:.1f} с"
 
     @client.on(events.NewMessage(
-        outgoing=True, pattern=r"^\.calc(?:\s+(all\b)?\s*(.*))?$"
+        outgoing=True, pattern=r"^\.calc(?:\s+(all\b)?\s*([\s\S]*))?$"
     ))
     async def calc_handler(event):
         all_mode = bool(event.pattern_match.group(1))
-        expr = (event.pattern_match.group(2) or "").strip()
-        if not expr and event.is_reply:
+        raw_input = (event.pattern_match.group(2) or "").strip()
+        if not raw_input and event.is_reply:
             replied = await get_cross_reply(event)
-            expr = (replied.raw_text or "").strip() if replied else ""
-            if expr.lower().startswith(".calc"):
-                expr = expr[5:].strip()
-        if not expr:
+            raw_input = (replied.raw_text or "").strip() if replied else ""
+            if raw_input.lower().startswith(".calc"):
+                raw_input = raw_input[5:].strip()
+        if not raw_input:
             return await answer_and_delete(
                 event, "⚠️ Формат: <code>.calc 2+2*5</code> или <code>.calc all уравнение</code>"
             )
-        started_at = time.perf_counter()
-        try:
-            if "=" in expr:
-                result_text, steps = solve_equation(expr, show_steps=all_mode)
-                output = f"<code>{expr}</code>\n<b>{result_text}</b>"
-                if all_mode:
-                    output += "\n\n<b>Пошаговое решение:</b>\n" + "\n".join(steps)
-            else:
-                if all_mode:
-                    result, steps = calculate_expression_steps(expr)
-                else:
-                    result = calculate_expression(expr)
-                    steps = []
-                if isinstance(result, tuple):
-                    result_text, steps = result
-                    output = f"<code>{expr}</code>\n<b>{result_text}</b>"
-                    if all_mode:
-                        output += "\n\n<b>Пошаговое решение:</b>\n" + "\n".join(steps)
-                else:
-                    formatted = _calc_format(result)
-                    output = f"<code>{expr}</code> = <b>{formatted}</b>"
-                    if all_mode:
-                        if not steps:
-                            steps = [f"{expr} = {formatted}"]
-                        output += "\n\n<b>Пошаговые вычисления:</b>\n" + "\n".join(
-                            f"{i}. <code>{step}</code>" for i, step in enumerate(steps, 1)
-                        )
-            elapsed = time.perf_counter() - started_at
-            output += f"\n\n<small>⏱ Время обработки: {_format_calc_time(elapsed)}</small>"
-            await event.edit(output[:3900], parse_mode="html")
 
-        except Exception as exc:
-            logger.info(".calc failed (%s)", type(exc).__name__)
-            await answer_and_delete(
-                event, "⚠️ Не удалось решить выражение. Проверьте запись и область определения. Для пошагового решения используйте <code>.calc all ...</code>."
-            )
+        started_at = time.perf_counter()
+        items = _extract_math_items(raw_input)
+        if not items:
+            items = [raw_input]
+
+        def solve_single_cached(expr_item):
+            if any(op in expr_item for op in ("<=", ">=", "≤", "≥", "<", ">")):
+                res_text, st = solve_inequality(expr_item, show_steps=all_mode)
+                block = f"<code>{expr_item}</code>\n<b>{res_text}</b>"
+                if all_mode and st:
+                    block += "\n<b>Пошаговое решение:</b>\n" + "\n".join(st)
+                return block
+            if "=" in expr_item:
+                res_text, st = solve_equation(expr_item, show_steps=all_mode)
+                block = f"<code>{expr_item}</code>\n<b>{res_text}</b>"
+                if all_mode and st:
+                    block += "\n<b>Пошаговое решение:</b>\n" + "\n".join(st)
+                return block
+            if all_mode:
+                res, st = calculate_expression_steps(expr_item)
+            else:
+                res = calculate_expression(expr_item)
+                st = []
+            if isinstance(res, tuple):
+                res_text, st = res
+                block = f"<code>{expr_item}</code>\n<b>{res_text}</b>"
+                if all_mode and st:
+                    block += "\n<b>Пошаговое решение:</b>\n" + "\n".join(st)
+                return block
+            formatted = _calc_format(res)
+            block = f"<code>{expr_item}</code> = <b>{formatted}</b>"
+            if all_mode:
+                if not st:
+                    st = [f"{expr_item} = {formatted}"]
+                block += "\n<b>Пошаговые вычисления:</b>\n" + "\n".join(
+                    f"{idx}. <code>{s}</code>" for idx, s in enumerate(st, 1)
+                )
+            return block
+
+        results_blocks = []
+        for idx, item in enumerate(items, 1):
+            try:
+                solved_block = solve_single_cached(item)
+                if len(items) > 1:
+                    results_blocks.append(f"<b>{idx}.</b> {solved_block}")
+                else:
+                    results_blocks.append(solved_block)
+            except Exception as exc:
+                logger.info(".calc item failed (%s): %r", type(exc).__name__, item)
+                if len(items) == 1:
+                    return await answer_and_delete(
+                        event,
+                        "⚠️ Не удалось решить выражение. Проверьте запись и область определения. "
+                        "Для пошагового решения используйте <code>.calc all ...</code>."
+                    )
+                results_blocks.append(f"<b>{idx}.</b> <code>{item}</code> — ⚠️ <i>не удалось решить</i>")
+
+        elapsed = time.perf_counter() - started_at
+        output = "\n\n".join(results_blocks)
+        output += f"\n\n<small>⏱ Время обработки: {_format_calc_time(elapsed)}</small>"
+        await event.edit(output[:3900], parse_mode="html")
+
 
     @client.on(events.NewMessage(outgoing=True))
     async def evo_reply_watcher(event):
@@ -4056,12 +4603,18 @@ async def initialize():
 
 
 async def shutdown():
-    global promo_task, daily_task
+    global promo_task, daily_task, boattack_task
     if promo_task:
         promo_task.cancel()
         promo_task = None
     if daily_task:
         daily_task.cancel()
         daily_task = None
+    if bo_stop_event:
+        bo_stop_event.set()
+    if boattack_task and not boattack_task.done():
+        boattack_task.cancel()
+        boattack_task = None
+    boattack_save_state()
     if client:
         await client.disconnect()

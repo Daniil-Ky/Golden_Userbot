@@ -452,7 +452,7 @@ INFO_TEXTS = {
         "• <code>Сорвать бананы</code>\n\n"
         "🎉 <b>А когда дойдёшь до 30 уровня, тебя ждёт особая награда!</b>\n\n"
         "<i>Увлекательная прокачка и приятная атмосфера ждут тебя прямо сейчас!</i>\n"
-        "👉 <b>Начать игру:</b> https://t.me/mine_evo_bot?start=ref6265692720"
+        "👉 <b>Начать игру:</b> <a href=\"https://t.me/mine_evo_bot?start=ref6265692720\"><b>https://t.me/mine_evo_bot</b></a>"
     ),
     "golden": (
         "🤖 <b>Что такое Golden Userbot?</b>\n\n"
